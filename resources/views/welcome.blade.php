@@ -120,15 +120,20 @@
             <!-- Two Cards Split -->
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 max-w-5xl mx-auto">
                 <!-- Card 1: For Turf Owners -->
-                <div class="bg-white border border-slate-200/80 rounded-3xl p-8 sm:p-10 shadow-lg hover:shadow-xl hover:border-slate-300 transition duration-300 flex flex-col justify-between space-y-8">
+                <div class="bg-white border border-slate-200/80 rounded-3xl p-8 sm:p-10 shadow-lg hover:shadow-xl hover:border-slate-300 transition duration-300 flex flex-col justify-between space-y-8 relative">
                     <div class="space-y-6">
                         <!-- Icon & Title -->
-                        <div class="flex items-center gap-4">
-                            <span class="text-3xl">🏟️</span>
-                            <div>
-                                <h3 class="text-xl font-black text-slate-900">For Turf Owners</h3>
-                                <p class="text-xs text-slate-500 font-medium mt-1">Manage your complete turf business from one dashboard.</p>
+                        <div class="flex items-start justify-between gap-4 flex-wrap">
+                            <div class="flex items-center gap-4">
+                                <span class="text-3xl">🏟️</span>
+                                <div>
+                                    <h3 class="text-xl font-black text-slate-900">For Turf Owners</h3>
+                                    <p class="text-xs text-slate-500 font-medium mt-1">Manage your complete turf business from one dashboard.</p>
+                                </div>
                             </div>
+                            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                🎁 0% Commission · 30-Day Free Trial
+                            </span>
                         </div>
 
                         <!-- Divider -->
@@ -150,7 +155,11 @@
                                     'Manage facilities',
                                     'Manage equipment',
                                     'Create offers',
-                                    'Manage subscriptions'
+                                    'Manage subscriptions',
+                                    'Instant QR Code Standees',
+                                    'Automated 8 AM Daily Digest',
+                                    'Direct Bank & UPI Payouts',
+                                    '12-Step Guided Setup Wizard'
                                 ] as $feat)
                                     <li class="flex items-center gap-2 text-xs font-semibold text-slate-700">
                                         <svg class="w-4 h-4 text-indigo-500 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
@@ -192,6 +201,7 @@
                             <ul class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5">
                                 @foreach([
                                     'Search nearby turfs',
+                                    'Scan Turf QR to book instantly',
                                     'View turf details',
                                     'Check available slots',
                                     'Compare prices',
@@ -199,6 +209,8 @@
                                     'Book turf',
                                     'Make online payment',
                                     'Receive booking confirmation',
+                                    '1-Hour Match Reminders',
+                                    'Download GST Tax Invoices',
                                     'View booking history'
                                 ] as $feat)
                                     <li class="flex items-center gap-2 text-xs font-semibold text-slate-700">
@@ -388,6 +400,30 @@
                             'title' => 'Facilities & Equipment',
                             'desc' => 'Showcase your facilities and manage rentable or included equipment.',
                             'color' => 'from-emerald-500 to-green-500'
+                        ],
+                        [
+                            'num' => '09',
+                            'title' => 'Instant QR Code Standees',
+                            'desc' => 'Download branded PNG, SVG, and printable A3/A4/A5 QR posters that deep-link players directly to your turf.',
+                            'color' => 'from-teal-500 to-emerald-500'
+                        ],
+                        [
+                            'num' => '10',
+                            'title' => 'Smart Push Notifications',
+                            'desc' => 'Automated booking alerts, 8:00 AM daily venue booking digest, 1-hour player match reminders, and review prompts.',
+                            'color' => 'from-amber-500 to-rose-500'
+                        ],
+                        [
+                            'num' => '11',
+                            'title' => '12-Step Setup Wizard',
+                            'desc' => 'Go live in minutes with an interactive GPS map pin, cover photo gallery, 7-day slot pricing matrix, and GST billing.',
+                            'color' => 'from-blue-600 to-cyan-500'
+                        ],
+                        [
+                            'num' => '12',
+                            'title' => 'Direct Bank & UPI Payouts',
+                            'desc' => 'Receive settlements directly to your bank account or UPI with a transparent passbook ledger and tax invoices.',
+                            'color' => 'from-fuchsia-500 to-indigo-500'
                         ]
                     ];
                 @endphp
