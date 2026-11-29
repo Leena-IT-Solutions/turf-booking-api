@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Jobs\SendPushNotification;
 use App\Models\Booking;
 use App\Models\CommissionWalletTransaction;
+use App\Models\ContactMessage;
 use App\Models\DeviceToken;
 use App\Models\Location;
 use App\Models\NotificationDelivery;
@@ -15,12 +16,14 @@ use App\Models\SubscriptionPayment;
 use App\Models\Turf;
 use App\Models\TurfPayout;
 use App\Models\User;
+use App\Services\CrmLeadSyncService;
 use App\Services\NotificationService;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Kreait\Firebase\Contract\Messaging;
 use Kreait\Firebase\Messaging\MulticastSendReport;
 use Livewire\Volt\Volt;
@@ -412,5 +415,31 @@ class NotificationFoundationTest extends TestCase
         $this->assertSame(0.0, (float) $owner2->fresh()->commission_wallet_balance);
         $this->assertDatabaseMissing('commission_wallet_transactions', ['user_id' => $owner2->id]);
         $this->assertDatabaseMissing('turf_payouts', ['id' => $p2->id]);
+    }
+
+    public function test_crm_lead_sync_service_pushes_contact_inquiry_and_turf_owner_to_crm(): void
+    {
+        Http::fake([
+            'https://crm.infoleena.com/api/webhooks/lead-intake' => Http::response(['status' => 'LEAD_INGESTED', 'client_id' => 1], 201),
+        ]);
+
+        $msg = ContactMessage::create([
+            'name' => 'Ajay Sharma',
+            'email' => 'ajay@turf.in',
+            'user_type' => 'owner',
+            'reason' => 'List my turf',
+            'contact_no' => '9820998877',
+            'subject' => 'Want to onboard my box cricket turf',
+            'message' => 'We have 2 box cricket turfs in Pune.',
+        ]);
+
+        $this->assertTrue(CrmLeadSyncService::syncContactInquiry($msg));
+
+        Http::assertSent(function ($request) {
+            return $request->url() === 'https://crm.infoleena.com/api/webhooks/lead-intake'
+                && $request->hasHeader('X-CRM-Webhook-Key', 'lits_crm_intake_2026')
+                && $request['mobile'] === '9820998877'
+                && $request['category'] === 'Turf Booking';
+        });
     }
 }

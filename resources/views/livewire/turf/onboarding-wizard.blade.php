@@ -1090,6 +1090,14 @@ new #[Layout('layouts.app')] class extends Component
                 $submittedByUser
             );
 
+            if ($turf->location?->user) {
+                \App\Services\CrmLeadSyncService::syncTurfOwner(
+                    $turf->location->user,
+                    $turf,
+                    'Submitted Turf for Verification via 12-Step Setup Wizard'
+                );
+            }
+
             session()->flash('status', "🎉 {$turf->name} has been submitted for verification! Our team has been notified via email.");
         } else {
             session()->flash('status', "✓ All setup details for {$turf->name} have been saved.");

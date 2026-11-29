@@ -3,6 +3,7 @@
 namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
+use App\Services\CrmLeadSyncService;
 use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
@@ -65,6 +66,8 @@ class User extends Authenticatable
         $this->trial_started_at = now();
         $this->trial_ends_at = now()->addDays($days);
         $this->save();
+
+        CrmLeadSyncService::syncTurfOwner($this, null, 'Started 30-Day Turf Owner Free Trial on turf.infoleena.com');
     }
 
     /**

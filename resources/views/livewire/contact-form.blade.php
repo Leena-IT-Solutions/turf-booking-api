@@ -34,7 +34,7 @@ new class extends Component
     {
         $this->validate();
 
-        ContactMessage::create([
+        $msg = ContactMessage::create([
             'name' => $this->name,
             'email' => $this->email,
             'user_type' => $this->user_type,
@@ -43,6 +43,8 @@ new class extends Component
             'subject' => $this->subject,
             'message' => $this->message,
         ]);
+
+        \App\Services\CrmLeadSyncService::syncContactInquiry($msg);
 
         $this->reset(['name', 'email', 'user_type', 'reason', 'contact_no', 'subject', 'message']);
         $this->success = true;
