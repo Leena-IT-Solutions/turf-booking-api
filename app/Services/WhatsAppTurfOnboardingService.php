@@ -133,15 +133,18 @@ class WhatsAppTurfOnboardingService
     /**
      * Process a standard Meta WhatsApp Cloud API webhook payload (`entry[].changes[].value`).
      */
-    public function handleWebhookPayload(array $payload, ?string $overrideMediaToken = null): int
+    public function handleWebhookPayload(array $payload, ?string $overrideMediaToken = null, bool $onlyIfActiveOrTrigger = false): int
     {
         $processed = 0;
 
         // Also support pre-normalized single message payload forwarded from CRM
         if (! empty($payload['from']) && isset($payload['type'])) {
-            $this->handleIncomingMessage($payload, $overrideMediaToken);
+            \Illuminate\Support\Facades\Cache::forever('whatsapp_last_inbound_webhook_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
+            if ($this->handleIncomingMessage($payload, $overrideMediaToken, $onlyIfActiveOrTrigger)) {
+                return 1;
+            }
 
-            return 1;
+            return 0;
         }
 
         foreach ((array) ($payload['entry'] ?? []) as $entry) {
@@ -176,9 +179,11 @@ class WhatsAppTurfOnboardingService
                     if ($from === '') {
                         continue;
                     }
+                    \Illuminate\Support\Facades\Cache::forever('whatsapp_last_inbound_webhook_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
                     $msg['profile_name'] = $msg['profile_name'] ?? ($profileNamesByWaId[$from] ?? null);
-                    $this->handleIncomingMessage($msg, $overrideMediaToken);
-                    $processed++;
+                    if ($this->handleIncomingMessage($msg, $overrideMediaToken, $onlyIfActiveOrTrigger)) {
+                        $processed++;
+                    }
                 }
             }
         }
@@ -189,7 +194,7 @@ class WhatsAppTurfOnboardingService
     /**
      * Handle a single inbound WhatsApp message (`text`, `interactive`, `button`, `location`, or `image`).
      */
-    public function handleIncomingMessage(array $msg, ?string $overrideMediaToken = null): ?WhatsappOnboardingSession
+    public function handleIncomingMessage(array $msg, ?string $overrideMediaToken = null, bool $onlyIfActiveOrTrigger = false): ?WhatsappOnboardingSession
     {
         $rawFrom = (string) ($msg['from'] ?? '');
         $mobile = WhatsAppService::normalizeTenDigit($rawFrom);
@@ -226,6 +231,21 @@ class WhatsAppTurfOnboardingService
 
         // Find latest session for this phone
         $latestSession = WhatsappOnboardingSession::where('mobile', $mobile)->latest('id')->first();
+
+        // When forwarded from CRM for a non-Turf-Booking contact, only respond if an onboarding session already exists OR they sent an explicit onboarding trigger
+        if ($onlyIfActiveOrTrigger && (! $latestSession || $latestSession->status !== 'active')) {
+            $checkLower = mb_strtolower(trim($interactiveId.' '.$rawText));
+            $isTrigger = false;
+            foreach (['turf', 'onboard', 'box cricket', 'start in english', 'हिन्दी में शुरू', 'मराठीत सुरू', 'टर्फ', 'ટર્ફ', 'lang_'] as $kw) {
+                if ($checkLower !== '' && str_contains($checkLower, $kw)) {
+                    $isTrigger = true;
+                    break;
+                }
+            }
+            if (! $isTrigger) {
+                return null;
+            }
+        }
 
         // If user already completed onboarding and did NOT ask for NEW / RESTART
         if ($latestSession && $latestSession->status === 'completed') {

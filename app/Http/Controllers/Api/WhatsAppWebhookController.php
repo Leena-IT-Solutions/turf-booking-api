@@ -68,9 +68,10 @@ class WhatsAppWebhookController extends Controller
         $this->hydrateWhatsAppCredentialsIfBlank($request);
 
         $mediaToken = $request->input('whatsapp_access_token') ?: null;
+        $onlyIfActiveOrTrigger = (bool) $request->boolean('only_if_active_or_trigger', false);
         $payload = (array) ($request->input('payload') ?: $request->all());
 
-        $processed = app(WhatsAppTurfOnboardingService::class)->handleWebhookPayload($payload, $mediaToken);
+        $processed = app(WhatsAppTurfOnboardingService::class)->handleWebhookPayload($payload, $mediaToken, $onlyIfActiveOrTrigger);
 
         return response()->json([
             'status' => 'PROCESSED',

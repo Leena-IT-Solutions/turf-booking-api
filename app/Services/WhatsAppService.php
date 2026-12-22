@@ -200,8 +200,27 @@ class WhatsAppService
             $templateStatus = null;
             $allTemplatesSummary = [];
             $targetFound = false;
+            $subscribedWabaApps = [];
 
             if ($wabaId !== '') {
+                // Check (and auto-enable if empty) WABA -> App webhook subscription
+                $subRes = Http::withToken($this->token)
+                    ->timeout(8)
+                    ->get("https://graph.facebook.com/v21.0/{$wabaId}/subscribed_apps");
+
+                if ($subRes->successful()) {
+                    $subData = (array) $subRes->json('data', []);
+                    if (empty($subData)) {
+                        Http::withToken($this->token)->timeout(8)->post("https://graph.facebook.com/v21.0/{$wabaId}/subscribed_apps");
+                        $subRes = Http::withToken($this->token)->timeout(8)->get("https://graph.facebook.com/v21.0/{$wabaId}/subscribed_apps");
+                        $subData = (array) $subRes->json('data', []);
+                    }
+                    foreach ($subData as $appRow) {
+                        $bInfo = $appRow['whatsapp_business_api_data'] ?? $appRow;
+                        $subscribedWabaApps[] = ($bInfo['name'] ?? 'App').' ('.($bInfo['id'] ?? '').')';
+                    }
+                }
+
                 $allRes = Http::withToken($this->token)
                     ->timeout(10)
                     ->get("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
@@ -237,6 +256,8 @@ class WhatsAppService
                 $templateStatus = 'Add your WABA ID in Settings → Credentials to inspect templates.';
             }
 
+            $lastInbound = \Illuminate\Support\Facades\Cache::get('whatsapp_last_inbound_webhook_at');
+
             return [
                 'ok' => true,
                 'configured' => true,
@@ -244,11 +265,17 @@ class WhatsAppService
                 'display_phone' => $displayPhone,
                 'verified_name' => $verifiedName,
                 'quality_rating' => $quality,
+                'subscribed_apps' => $subscribedWabaApps,
+                'last_inbound_at' => $lastInbound,
                 'onboarding_template' => $this->onboardingTemplateName ?: null,
                 'target_template_found' => $targetFound,
                 'template_status' => $templateStatus,
                 'all_templates' => $allTemplatesSummary,
-                'message' => "Sender: {$verifiedName} ({$displayPhone})".($wabaId ? " · WABA: {$wabaId}" : '').($templateStatus ? " · {$templateStatus}" : ''),
+                'message' => "Sender: {$verifiedName} ({$displayPhone})"
+                    .($wabaId ? " · WABA: {$wabaId}" : '')
+                    .(! empty($subscribedWabaApps) ? ' · Webhook App: '.implode(', ', $subscribedWabaApps) : ' · ⚠ No Webhook App subscribed on WABA!')
+                    .' · Last Inbound Reply Seen: '.($lastInbound ?: 'NONE YET (Check Meta App → Webhooks → WhatsApp Business Account → messages = Subscribed)')
+                    .($templateStatus ? " · {$templateStatus}" : ''),
             ];
         } catch (\Throwable $e) {
             return [
