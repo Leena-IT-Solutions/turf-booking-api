@@ -12,6 +12,7 @@ class WhatsAppService
 {
     protected string $token;
     protected string $phoneNumberId;
+    protected string $wabaId;
     protected string $templateName;
     protected string $onboardingTemplateName;
 
@@ -20,6 +21,7 @@ class WhatsAppService
         $setting = SaasSetting::first();
         $this->token = trim((string) ($setting?->whatsapp_token ?? env('WHATSAPP_TOKEN', '')));
         $this->phoneNumberId = trim((string) ($setting?->whatsapp_phone_number_id ?? env('WHATSAPP_PHONE_NUMBER_ID', '')));
+        $this->wabaId = trim((string) ($setting?->whatsapp_business_account_id ?? env('WHATSAPP_BUSINESS_ACCOUNT_ID', '')));
         $this->templateName = trim((string) ($setting?->whatsapp_otp_template ?: (env('WHATSAPP_OTP_TEMPLATE') ?: 'otp_turf_booking')));
         $this->onboardingTemplateName = trim((string) ($setting?->whatsapp_onboarding_template ?: env('WHATSAPP_ONBOARDING_TEMPLATE', '')));
     }
@@ -27,6 +29,86 @@ class WhatsAppService
     public function isConfigured(): bool
     {
         return $this->token !== '' && $this->phoneNumberId !== '';
+    }
+
+    /**
+     * Check live Meta WhatsApp Cloud API sender phone details and onboarding template approval status.
+     */
+    public function diagnose(): array
+    {
+        if (! $this->isConfigured()) {
+            return [
+                'ok' => false,
+                'configured' => false,
+                'message' => 'Meta WhatsApp Cloud API credentials (Phone Number ID & Permanent Access Token) are missing in TurfBooking → Settings → Credentials (currently running in Sandbox Log-Only Mode). Either paste them in Settings → Credentials, or click "🏟️ Start WA Turf Bot" on any client inside CRM to auto-sync them!',
+            ];
+        }
+
+        try {
+            $phoneRes = Http::withToken($this->token)
+                ->timeout(10)
+                ->get("https://graph.facebook.com/v21.0/{$this->phoneNumberId}", [
+                    'fields' => 'id,display_phone_number,verified_name,quality_rating,code_verification_status',
+                ]);
+
+            if (! $phoneRes->successful()) {
+                $err = $phoneRes->json('error.message') ?: $phoneRes->body();
+
+                return [
+                    'ok' => false,
+                    'configured' => true,
+                    'message' => "Meta WhatsApp Token / Phone Number ID Error: {$err}",
+                ];
+            }
+
+            $displayPhone = (string) $phoneRes->json('display_phone_number', $this->phoneNumberId);
+            $verifiedName = (string) $phoneRes->json('verified_name', 'WhatsApp Business');
+            $quality = (string) $phoneRes->json('quality_rating', 'UNKNOWN');
+
+            $templateStatus = null;
+            if ($this->wabaId !== '' && $this->onboardingTemplateName !== '') {
+                $tplRes = Http::withToken($this->token)
+                    ->timeout(10)
+                    ->get("https://graph.facebook.com/v21.0/{$this->wabaId}/message_templates", [
+                        'name' => $this->onboardingTemplateName,
+                        'fields' => 'name,status,language,category,rejected_reason',
+                    ]);
+
+                if ($tplRes->successful()) {
+                    $tpls = (array) $tplRes->json('data', []);
+                    if (! empty($tpls)) {
+                        $t = $tpls[0];
+                        $templateStatus = sprintf(
+                            "Template '%s': %s (%s, %s)%s",
+                            $t['name'] ?? $this->onboardingTemplateName,
+                            $t['status'] ?? 'UNKNOWN',
+                            $t['language'] ?? '',
+                            $t['category'] ?? '',
+                            ! empty($t['rejected_reason']) && $t['rejected_reason'] !== 'NONE' ? " — Reason: {$t['rejected_reason']}" : ''
+                        );
+                    } else {
+                        $templateStatus = "Template '{$this->onboardingTemplateName}' not found under WABA {$this->wabaId}.";
+                    }
+                }
+            }
+
+            return [
+                'ok' => true,
+                'configured' => true,
+                'display_phone' => $displayPhone,
+                'verified_name' => $verifiedName,
+                'quality_rating' => $quality,
+                'onboarding_template' => $this->onboardingTemplateName ?: null,
+                'template_status' => $templateStatus,
+                'message' => "Connected to {$verifiedName} ({$displayPhone}) · Quality: {$quality}".($templateStatus ? " · {$templateStatus}" : ''),
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'configured' => true,
+                'message' => 'WhatsApp API connection exception: '.$e->getMessage(),
+            ];
+        }
     }
 
     public static function normalizeE164(string $mobile): string
@@ -247,30 +329,40 @@ class WhatsAppService
         }
 
         $langsToTry = array_values(array_unique([$preferredLang, 'en', 'en_US', 'en_GB', 'hi']));
+        $paramVariants = ! empty($components) ? [$components, []] : [[]];
         $lastErr = null;
 
         foreach ($langsToTry as $langCode) {
-            try {
-                $payload = [
-                    'messaging_product' => 'whatsapp',
-                    'to' => $to,
-                    'type' => 'template',
-                    'template' => [
-                        'name' => $templateName,
-                        'language' => ['code' => $langCode],
-                    ],
-                ];
-                if (! empty($components)) {
-                    $payload['template']['components'] = $components;
-                }
+            foreach ($paramVariants as $compVariant) {
+                try {
+                    $payload = [
+                        'messaging_product' => 'whatsapp',
+                        'to' => $to,
+                        'type' => 'template',
+                        'template' => [
+                            'name' => $templateName,
+                            'language' => ['code' => $langCode],
+                        ],
+                    ];
+                    if (! empty($compVariant)) {
+                        $payload['template']['components'] = $compVariant;
+                    }
 
-                $res = Http::withToken($this->token)->timeout(12)->post($this->endpoint(), $payload);
-                if ($res->successful()) {
-                    return ['ok' => true, 'message_id' => $res->json('messages.0.id'), 'language' => $langCode];
+                    $res = Http::withToken($this->token)->timeout(12)->post($this->endpoint(), $payload);
+                    if ($res->successful()) {
+                        return ['ok' => true, 'message_id' => $res->json('messages.0.id'), 'language' => $langCode];
+                    }
+                    $errCode = (int) $res->json('error.code', 0);
+                    $lastErr = $res->json('error.message') ?: $res->body();
+
+                    // Only retry without body components if Meta specifically complained about parameter count (132000)
+                    if ($errCode !== 132000) {
+                        break;
+                    }
+                } catch (\Throwable $e) {
+                    $lastErr = $e->getMessage();
+                    break;
                 }
-                $lastErr = $res->json('error.message') ?: $res->body();
-            } catch (\Throwable $e) {
-                $lastErr = $e->getMessage();
             }
         }
 

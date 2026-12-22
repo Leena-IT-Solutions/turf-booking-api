@@ -1,6 +1,8 @@
 <?php
 
+use App\Models\SaasSetting;
 use App\Models\WhatsappOnboardingSession;
+use App\Services\WhatsAppService;
 use App\Services\WhatsAppTurfOnboardingService;
 use App\Support\WhatsAppOnboardingTranslations;
 use Livewire\Attributes\Layout;
@@ -20,10 +22,24 @@ new #[Layout('layouts.app')] class extends Component
     public string $inviteLanguage = '';
     public bool $useTemplateFirst = false;
     public ?array $inviteFeedback = null;
+    public ?array $waDiagnostics = null;
 
     // Transcript Modal
     public bool $showTranscriptModal = false;
     public ?int $selectedSessionId = null;
+
+    public function mount(): void
+    {
+        $setting = SaasSetting::first();
+        if (! empty($setting?->whatsapp_onboarding_template)) {
+            $this->useTemplateFirst = true;
+        }
+    }
+
+    public function runDiagnostics(WhatsAppService $wa): void
+    {
+        $this->waDiagnostics = $wa->diagnose();
+    }
 
     public function updatingSearch(): void
     {
@@ -102,6 +118,8 @@ new #[Layout('layouts.app')] class extends Component
             'sessions' => $query->paginate(15),
             'selectedSession' => $selectedSession,
             'languages' => WhatsAppOnboardingTranslations::LABELS,
+            'waConfigured' => app(WhatsAppService::class)->isConfigured(),
+            'configuredTemplate' => SaasSetting::first()?->whatsapp_onboarding_template,
             'stats' => [
                 'total' => WhatsappOnboardingSession::count(),
                 'active' => WhatsappOnboardingSession::where('status', 'active')->count(),
@@ -128,11 +146,34 @@ new #[Layout('layouts.app')] class extends Component
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs font-bold">
+            <button type="button" wire:click="runDiagnostics" wire:loading.attr="disabled"
+                    class="rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 text-indigo-700">
+                <span wire:loading.remove wire:target="runDiagnostics">🔍 Diagnose WhatsApp API &amp; Template</span>
+                <span wire:loading wire:target="runDiagnostics">Checking Meta API…</span>
+            </button>
             <span class="rounded-xl bg-gray-100 px-3 py-1.5 text-gray-700">Total: {{ $stats['total'] }}</span>
             <span class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-amber-700">In Progress: {{ $stats['active'] }}</span>
             <span class="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-emerald-700">Completed: {{ $stats['completed'] }}</span>
         </div>
     </div>
+
+    @if(!$waConfigured)
+        <div role="alert" class="rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 space-y-1">
+            <p class="font-extrabold">⚠ WhatsApp Cloud API Credentials Are Empty on TurfBooking (Sandbox Mode Active)</p>
+            <p>
+                Paste your <strong>WhatsApp Phone Number ID</strong> (<code>1235536072981098</code>) and <strong>Permanent Access Token</strong> in
+                <a href="{{ route('saas.settings.credentials') }}" class="underline font-bold text-indigo-700">Settings → Credentials</a>
+                — or click <strong>🏟️ Start WA Turf Bot</strong> on any client in <code>crm.infoleena.com</code> to auto-copy them!
+            </p>
+        </div>
+    @endif
+
+    @if($waDiagnostics)
+        <div role="status" aria-live="polite"
+             class="rounded-2xl border px-4 py-3 text-xs font-semibold {{ !empty($waDiagnostics['ok']) ? 'bg-indigo-50 border-indigo-200 text-indigo-900' : 'bg-rose-50 border-rose-200 text-rose-800' }}">
+            {{ !empty($waDiagnostics['ok']) ? '✓' : '✕' }} {{ $waDiagnostics['message'] ?? '' }}
+        </div>
+    @endif
 
     @if($inviteFeedback)
         <div role="status" aria-live="polite"
@@ -307,7 +348,7 @@ new #[Layout('layouts.app')] class extends Component
                 @if($selectedSession && !empty($selectedSession->messages_log))
                     @foreach($selectedSession->messages_log as $m)
                         <div class="flex {{ ($m['dir'] ?? 'in') === 'out' ? 'justify-end' : 'justify-start' }}">
-                            <div class="max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs whitespace-pre-line shadow-sm {{ ($m['dir'] ?? 'in') === 'out' ? 'bg-emerald-600 text-white' : 'bg-white border border-gray-200 text-gray-800' }}">
+                            <div class="max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs whitespace-pre-line shadow-sm {{ ($m['type'] ?? '') === 'error' ? 'bg-rose-600 text-white' : (($m['dir'] ?? 'in') === 'out' ? 'bg-emerald-600 text-white' : 'bg-white border border-gray-200 text-gray-800') }}">
                                 <div>{{ $m['body'] ?? '' }}</div>
                                 <div class="mt-1 text-[10px] opacity-70 text-end">{{ $m['at'] ?? '' }}</div>
                             </div>

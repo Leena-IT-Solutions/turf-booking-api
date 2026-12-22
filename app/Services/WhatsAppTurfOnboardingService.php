@@ -63,21 +63,52 @@ class WhatsAppTurfOnboardingService
         }
         $session->save();
 
+        // Warn immediately if WhatsApp Cloud API credentials are not configured (Sandbox mode) in production/manual invites
+        if (! $this->whatsapp->isConfigured() && ! app()->runningUnitTests()) {
+            return [
+                'ok' => false,
+                'session_id' => $session->id,
+                'mode' => 'sandbox_unconfigured',
+                'message' => 'Meta WhatsApp Cloud API credentials (Phone Number ID & Access Token) are NOT set in TurfBooking → Settings → Credentials yet, so messages cannot reach real WhatsApp! Paste your Phone Number ID (1235536072981098) & Permanent Token in Settings → Credentials (or click "🏟️ Start WA Turf Bot" on any client in CRM to auto-sync them).',
+            ];
+        }
+
         // When initiating cold outreach outside 24h window, try approved Meta Template first if requested/configured
         $tplName = trim((string) ($overrideTemplateName ?: $this->whatsapp->getOnboardingTemplateName()));
-        if ($useTemplateFirst && $tplName !== '') {
+        $templateError = null;
+        if ($useTemplateFirst) {
+            if ($tplName === '') {
+                return [
+                    'ok' => false,
+                    'session_id' => $session->id,
+                    'mode' => 'template_missing',
+                    'message' => 'You checked "Use Meta Template first", but "Turf Onboarding Invite Template Name" is empty in Settings → Credentials. Enter "turf_partner_welcome" in Settings → Credentials (or uncheck the box if you already sent "Hi" from your phone to the business WhatsApp number within the last 24 hours).',
+                ];
+            }
+
             $displayName = $session->getData('suggested_name') ?: 'Partner';
             $tplRes = $this->whatsapp->sendTemplate($mobile, $tplName, [$displayName], $session->language ?: 'en');
             if (! empty($tplRes['ok'])) {
-                $session->appendMessage('out', "[Template: {$tplName}] Sent onboarding invite to {$displayName}", 'template');
+                $session->appendMessage('out', "[Template: {$tplName}] Sent onboarding invite to {$displayName} (wamid: ".($tplRes['message_id'] ?? 'n/a').')', 'template');
 
                 return [
                     'ok' => true,
                     'session_id' => $session->id,
                     'mode' => 'template',
-                    'message' => "WhatsApp template '{$tplName}' sent to {$mobile}.",
+                    'message_id' => $tplRes['message_id'] ?? null,
+                    'message' => "Approved Meta Template '{$tplName}' dispatched to +91 {$mobile}!",
                 ];
             }
+
+            $templateError = $tplRes['error'] ?? 'Template dispatch rejected by Meta';
+
+            return [
+                'ok' => false,
+                'session_id' => $session->id,
+                'mode' => 'template_failed',
+                'error' => $templateError,
+                'message' => "Meta rejected template '{$tplName}': {$templateError}",
+            ];
         }
 
         // Send interactive Language Picker (or current step prompt if language already set)
@@ -91,10 +122,11 @@ class WhatsAppTurfOnboardingService
             'ok' => (bool) ($res['ok'] ?? false),
             'session_id' => $session->id,
             'mode' => 'interactive',
+            'message_id' => $res['message_id'] ?? null,
             'error' => $res['error'] ?? null,
             'message' => ! empty($res['ok'])
-                ? "WhatsApp onboarding prompt sent to {$mobile}."
-                : ('Failed to send WhatsApp message: '.($res['error'] ?? 'Unknown error')),
+                ? "Interactive WhatsApp prompt accepted by Meta for +91 {$mobile} (Note: If +91 {$mobile} has NOT messaged your business WhatsApp number in the last 24 hours, Meta silently drops non-template messages — either send 'Hi' from your phone to your business WhatsApp number first, or check 'Use Meta Template first'!)."
+                : ('Meta WhatsApp API Error: '.($res['error'] ?? 'Unknown error')),
         ];
     }
 
@@ -122,6 +154,20 @@ class WhatsAppTurfOnboardingService
                     $pName = trim((string) ($c['profile']['name'] ?? ''));
                     if ($waId !== '' && $pName !== '') {
                         $profileNamesByWaId[$waId] = $pName;
+                    }
+                }
+
+                foreach ((array) ($value['statuses'] ?? []) as $st) {
+                    if (($st['status'] ?? '') === 'failed') {
+                        $recipient = WhatsAppService::normalizeTenDigit((string) ($st['recipient_id'] ?? ''));
+                        $errObj = $st['errors'][0] ?? [];
+                        $code = $errObj['code'] ?? '';
+                        $title = $errObj['title'] ?? 'Delivery failed';
+                        $details = $errObj['error_data']['details'] ?? ($errObj['message'] ?? '');
+                        if ($recipient !== '') {
+                            $sess = WhatsappOnboardingSession::where('mobile', $recipient)->latest('id')->first();
+                            $sess?->appendMessage('out', "❌ Meta Delivery Failed (#{$code} {$title}): {$details}", 'error');
+                        }
                     }
                 }
 
