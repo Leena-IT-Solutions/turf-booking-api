@@ -17,3 +17,4 @@ Schedule::command('trials:send-reminders')->dailyAt('10:00');
 Schedule::command('notifications:match-reminders')->everyFiveMinutes();
 Schedule::command('notifications:review-prompts')->everyFifteenMinutes();
 Schedule::command('notifications:venue-daily-digest')->dailyAt('08:00')->timezone('Asia/Kolkata');
+Schedule::command('whatsapp:onboarding-nudges')->everyThirtyMinutes()->withoutOverlapping();

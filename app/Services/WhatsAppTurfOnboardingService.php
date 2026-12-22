@@ -1,0 +1,1499 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Location;
+use App\Models\Role;
+use App\Models\SaasSetting;
+use App\Models\Slot;
+use App\Models\SlotCategory;
+use App\Models\Sport;
+use App\Models\Turf;
+use App\Models\TurfPhoto;
+use App\Models\TurfSetting;
+use App\Models\User;
+use App\Models\WhatsappOnboardingSession;
+use App\Notifications\TurfSubmittedForVerification;
+use App\Support\IndianStates;
+use App\Support\WhatsAppOnboardingTranslations as Tr;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
+
+class WhatsAppTurfOnboardingService
+{
+    public function __construct(
+        protected WhatsAppService $whatsapp
+    ) {}
+
+    /**
+     * Trigger or resume a WhatsApp Turf Onboarding conversation (e.g. from CRM lead arrival or Admin button).
+     */
+    public function startOrInvite(
+        string $rawMobile,
+        ?string $suggestedName = null,
+        ?string $preferredLanguage = null,
+        bool $useTemplateFirst = false,
+        ?string $overrideTemplateName = null
+    ): array {
+        $mobile = WhatsAppService::normalizeTenDigit($rawMobile);
+        if (strlen($mobile) < 10) {
+            return ['ok' => false, 'message' => 'Invalid mobile number.'];
+        }
+
+        $session = $this->findOrCreateActiveSession($mobile, $suggestedName);
+
+        if ($preferredLanguage) {
+            $resolved = Tr::resolveLanguageSelection($preferredLanguage);
+            if ($resolved) {
+                $session->language = $resolved['code'];
+                $session->language_label = $resolved['label'];
+                $session->language_selected = true;
+                if ($session->step === 'language') {
+                    $session->step = 'owner_name';
+                }
+            }
+        }
+
+        if ($suggestedName && $this->isCleanPersonName($suggestedName) && ! $session->getData('suggested_name')) {
+            $session->putData('suggested_name', trim($suggestedName));
+        }
+        $session->save();
+
+        // When initiating cold outreach outside 24h window, try approved Meta Template first if requested/configured
+        $tplName = trim((string) ($overrideTemplateName ?: $this->whatsapp->getOnboardingTemplateName()));
+        if ($useTemplateFirst && $tplName !== '') {
+            $displayName = $session->getData('suggested_name') ?: 'Partner';
+            $tplRes = $this->whatsapp->sendTemplate($mobile, $tplName, [$displayName], $session->language ?: 'en');
+            if (! empty($tplRes['ok'])) {
+                $session->appendMessage('out', "[Template: {$tplName}] Sent onboarding invite to {$displayName}", 'template');
+
+                return [
+                    'ok' => true,
+                    'session_id' => $session->id,
+                    'mode' => 'template',
+                    'message' => "WhatsApp template '{$tplName}' sent to {$mobile}.",
+                ];
+            }
+        }
+
+        // Send interactive Language Picker (or current step prompt if language already set)
+        if (! $session->language_selected || $session->step === 'language') {
+            $res = $this->promptLanguagePicker($session);
+        } else {
+            $res = $this->sendPromptForCurrentStep($session);
+        }
+
+        return [
+            'ok' => (bool) ($res['ok'] ?? false),
+            'session_id' => $session->id,
+            'mode' => 'interactive',
+            'error' => $res['error'] ?? null,
+            'message' => ! empty($res['ok'])
+                ? "WhatsApp onboarding prompt sent to {$mobile}."
+                : ('Failed to send WhatsApp message: '.($res['error'] ?? 'Unknown error')),
+        ];
+    }
+
+    /**
+     * Process a standard Meta WhatsApp Cloud API webhook payload (`entry[].changes[].value`).
+     */
+    public function handleWebhookPayload(array $payload, ?string $overrideMediaToken = null): int
+    {
+        $processed = 0;
+
+        // Also support pre-normalized single message payload forwarded from CRM
+        if (! empty($payload['from']) && isset($payload['type'])) {
+            $this->handleIncomingMessage($payload, $overrideMediaToken);
+
+            return 1;
+        }
+
+        foreach ((array) ($payload['entry'] ?? []) as $entry) {
+            foreach ((array) ($entry['changes'] ?? []) as $change) {
+                $value = (array) ($change['value'] ?? []);
+                $contacts = (array) ($value['contacts'] ?? []);
+                $profileNamesByWaId = [];
+                foreach ($contacts as $c) {
+                    $waId = (string) ($c['wa_id'] ?? '');
+                    $pName = trim((string) ($c['profile']['name'] ?? ''));
+                    if ($waId !== '' && $pName !== '') {
+                        $profileNamesByWaId[$waId] = $pName;
+                    }
+                }
+
+                foreach ((array) ($value['messages'] ?? []) as $msg) {
+                    $from = (string) ($msg['from'] ?? '');
+                    if ($from === '') {
+                        continue;
+                    }
+                    $msg['profile_name'] = $msg['profile_name'] ?? ($profileNamesByWaId[$from] ?? null);
+                    $this->handleIncomingMessage($msg, $overrideMediaToken);
+                    $processed++;
+                }
+            }
+        }
+
+        return $processed;
+    }
+
+    /**
+     * Handle a single inbound WhatsApp message (`text`, `interactive`, `button`, `location`, or `image`).
+     */
+    public function handleIncomingMessage(array $msg, ?string $overrideMediaToken = null): ?WhatsappOnboardingSession
+    {
+        $rawFrom = (string) ($msg['from'] ?? '');
+        $mobile = WhatsAppService::normalizeTenDigit($rawFrom);
+        if (strlen($mobile) < 10) {
+            return null;
+        }
+
+        $profileName = trim((string) ($msg['profile_name'] ?? ''));
+        $type = strtolower((string) ($msg['type'] ?? 'text'));
+
+        // Extract normalized text / interactive ID
+        $rawText = '';
+        $interactiveId = '';
+
+        if ($type === 'text') {
+            $rawText = trim((string) ($msg['text']['body'] ?? $msg['body'] ?? ''));
+        } elseif ($type === 'button') {
+            $rawText = trim((string) ($msg['button']['text'] ?? $msg['button']['payload'] ?? ''));
+            $interactiveId = trim((string) ($msg['button']['payload'] ?? $rawText));
+        } elseif ($type === 'interactive') {
+            $btnReply = $msg['interactive']['button_reply'] ?? null;
+            $listReply = $msg['interactive']['list_reply'] ?? null;
+            if (is_array($btnReply)) {
+                $interactiveId = trim((string) ($btnReply['id'] ?? ''));
+                $rawText = trim((string) ($btnReply['title'] ?? $interactiveId));
+            } elseif (is_array($listReply)) {
+                $interactiveId = trim((string) ($listReply['id'] ?? ''));
+                $rawText = trim((string) ($listReply['title'] ?? $interactiveId));
+            }
+        }
+
+        $normalizedDigitsText = self::normalizeIndicDigits($rawText);
+        $upperCmd = strtoupper(trim($interactiveId !== '' ? $interactiveId : $normalizedDigitsText));
+
+        // Find latest session for this phone
+        $latestSession = WhatsappOnboardingSession::where('mobile', $mobile)->latest('id')->first();
+
+        // If user already completed onboarding and did NOT ask for NEW / RESTART
+        if ($latestSession && $latestSession->status === 'completed') {
+            if (in_array($upperCmd, ['NEW', 'RESTART', 'RESET', 'CMD_NEW'], true)) {
+                $session = $this->createFreshSession($mobile, $profileName ?: $latestSession->profile_name, $latestSession->language, $latestSession->language_label);
+                $session->appendMessage('in', $rawText ?: '[NEW]', $type);
+                $this->sendPromptForCurrentStep($session);
+
+                return $session;
+            }
+
+            if (in_array($upperCmd, ['LANG', 'LANGUAGE', 'CMD_LANG'], true) || in_array(trim($rawText), ['भाषा', 'ભાષા'], true)) {
+                $latestSession->appendMessage('in', $rawText ?: 'LANG', $type);
+                $latestSession->putData('return_step', 'completed');
+                $latestSession->step = 'language';
+                $latestSession->status = 'active';
+                $latestSession->save();
+                $this->promptLanguagePicker($latestSession);
+
+                return $latestSession;
+            }
+
+            $latestSession->appendMessage('in', $rawText ?: "[{$type}]", $type);
+            $turf = $latestSession->turf;
+            $user = $latestSession->user;
+            $reply = Tr::text('already_completed_menu', $latestSession->language, [
+                'name' => $user?->name ?? $latestSession->getData('owner_name', 'Partner'),
+                'turf' => $turf?->name ?? $latestSession->getData('turf_name', 'Your Turf'),
+                'status' => $turf?->status ?? 'Pending',
+                'login_url' => url('/login'),
+                'qr_url' => $turf ? $turf->qrUrl() : url('/'),
+            ], $latestSession->language_label);
+            $this->whatsapp->sendText($mobile, $reply);
+            $latestSession->appendMessage('out', $reply);
+
+            return $latestSession;
+        }
+
+        $isNewSession = ! $latestSession || $latestSession->status !== 'active';
+        $session = $this->findOrCreateActiveSession($mobile, $profileName);
+
+        // Log inbound message
+        $inboundSummary = match ($type) {
+            'location' => sprintf('[Location Pin: %s, %s %s]', $msg['location']['latitude'] ?? '', $msg['location']['longitude'] ?? '', $msg['location']['address'] ?? ''),
+            'image' => '[Photo Received'.(! empty($msg['image']['caption']) ? ': '.$msg['image']['caption'] : '').']',
+            default => $rawText !== '' ? $rawText : "[{$type}]",
+        };
+        $session->appendMessage('in', $inboundSummary, $type);
+
+        // Global command: RESTART / RESET
+        if (in_array($upperCmd, ['RESTART', 'RESET', 'START OVER'], true)) {
+            $session->update(['status' => 'abandoned']);
+            $fresh = $this->createFreshSession($mobile, $profileName);
+            $this->promptLanguagePicker($fresh);
+
+            return $fresh;
+        }
+
+        // Global command: LANG / LANGUAGE / भाषा
+        if (in_array($upperCmd, ['LANG', 'LANGUAGE', 'CHANGE LANGUAGE', 'CMD_LANG'], true) || in_array(trim($rawText), ['भाषा', 'ભાષા'], true)) {
+            if ($session->step !== 'language') {
+                $session->putData('return_step', $session->step);
+            }
+            $session->step = 'language';
+            $session->save();
+            $this->promptLanguagePicker($session);
+
+            return $session;
+        }
+
+        // Brand-new inbound conversation (e.g. user sent "Hi" / "Onboard my turf" first):
+        if ($isNewSession && $session->step === 'language') {
+            $langChoice = Tr::resolveLanguageSelection($interactiveId !== '' ? $interactiveId : $normalizedDigitsText);
+            if ($langChoice && ! in_array(strtolower(trim($rawText)), ['hi', 'hello', 'hey', 'start', 'turf', 'onboard'], true)) {
+                $this->applyLanguageChoice($session, $langChoice['code'], $langChoice['label']);
+
+                return $session;
+            }
+
+            // Auto-detect native Indian script if they greeted in Hindi/Marathi/Gujarati/Tamil/etc.
+            $scriptLang = Tr::detectScriptLanguage($rawText);
+            if ($scriptLang) {
+                $this->applyLanguageChoice($session, $scriptLang['code'], $scriptLang['label']);
+
+                return $session;
+            }
+
+            $this->promptLanguagePicker($session);
+
+            return $session;
+        }
+
+        // Optional AI multi-field extraction if user wrote a long natural message
+        if ($type === 'text' && mb_strlen($rawText) >= 25 && ! in_array($session->step, ['language', 'photos'], true)) {
+            $this->tryPreFillWithAi($session, $rawText);
+        }
+
+        // Auto-adapt language from script ONLY if the user has not explicitly selected a language yet
+        if ($type === 'text' && $session->step !== 'language' && ! $session->language_selected) {
+            $detected = Tr::detectScriptLanguage($rawText);
+            if ($detected && $detected['code'] !== $session->language) {
+                $session->language = $detected['code'];
+                $session->language_label = $detected['label'];
+                $session->language_selected = true;
+                $session->save();
+            }
+        }
+
+        // Dispatch by current step
+        match ($session->step) {
+            'language' => $this->handleLanguageStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $rawText),
+            'owner_name' => $this->handleOwnerNameStep($session, $interactiveId, $rawText),
+            'turf_name' => $this->handleTurfNameStep($session, $rawText),
+            'surface_type' => $this->handleSurfaceStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $rawText),
+            'location' => $this->handleLocationStep($session, $type, $msg, $rawText),
+            'sports' => $this->handleSportsStep($session, $normalizedDigitsText, $rawText),
+            'hours' => $this->handleHoursStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $normalizedDigitsText),
+            'pricing' => $this->handlePricingStep($session, $normalizedDigitsText),
+            'photos' => $this->handlePhotosStep($session, $type, $msg, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $overrideMediaToken),
+            default => $this->promptLanguagePicker($session),
+        };
+
+        return $session->fresh();
+    }
+
+    protected function handleLanguageStep(WhatsappOnboardingSession $session, string $tokenOrText, string $rawText): void
+    {
+        // Avoid treating "hi" greeting as Hindi ISO code unless they explicitly picked `lang_hi` or `2` or `hindi`
+        $lower = strtolower(trim($rawText));
+        if (in_array($lower, ['hi', 'hello', 'hey', 'hii', 'start', 'onboard', 'turf'], true) && $tokenOrText !== 'lang_hi') {
+            $this->promptLanguagePicker($session);
+
+            return;
+        }
+
+        $choice = Tr::resolveLanguageSelection($tokenOrText) ?? Tr::resolveLanguageSelection($rawText);
+        if (! $choice) {
+            $this->promptLanguagePicker($session);
+
+            return;
+        }
+
+        $this->applyLanguageChoice($session, $choice['code'], $choice['label']);
+    }
+
+    protected function applyLanguageChoice(WhatsappOnboardingSession $session, string $code, string $label): void
+    {
+        $session->language = $code;
+        $session->language_label = $label;
+        $session->language_selected = true;
+
+        $returnStep = (string) $session->getData('return_step', '');
+        if ($returnStep !== '' && $returnStep !== 'language') {
+            $session->putData('return_step', null);
+            $session->step = $returnStep === 'completed' ? 'completed' : $returnStep;
+            if ($session->step === 'completed') {
+                $session->status = 'completed';
+            }
+        } else {
+            $session->step = $this->nextIncompleteStep($session, 'owner_name');
+        }
+        $session->save();
+
+        if ($session->user_id) {
+            User::where('id', $session->user_id)->update(['whatsapp_language' => $code]);
+        }
+
+        $confirm = Tr::text('lang_switched', $code, ['lang' => $label], $label);
+        $this->whatsapp->sendText($session->mobile, $confirm);
+        $session->appendMessage('out', $confirm);
+
+        if ($session->step !== 'completed') {
+            $this->sendPromptForCurrentStep($session);
+        }
+    }
+
+    protected function handleOwnerNameStep(WhatsappOnboardingSession $session, string $interactiveId, string $rawText): void
+    {
+        $suggested = trim((string) $session->getData('suggested_name', ''));
+        $upper = strtoupper(trim($rawText));
+
+        if (($interactiveId === 'use_suggested_name' || in_array($upper, ['OK', 'YES', '1', 'हो', 'हा', 'हाँ'], true)) && $suggested !== '') {
+            $name = $suggested;
+        } else {
+            $name = trim(preg_replace('/\s+/', ' ', $rawText));
+        }
+
+        if (mb_strlen($name) < 2 || preg_match('/^\d+$/', $name)) {
+            $this->sendPromptForCurrentStep($session);
+
+            return;
+        }
+
+        $session->putData('owner_name', $name);
+        $session->step = $this->nextIncompleteStep($session, 'turf_name');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleTurfNameStep(WhatsappOnboardingSession $session, string $rawText): void
+    {
+        $turfName = trim(preg_replace('/\s+/', ' ', $rawText));
+        if (mb_strlen($turfName) < 2) {
+            $this->sendPromptForCurrentStep($session);
+
+            return;
+        }
+
+        $session->putData('turf_name', $turfName);
+        $session->step = $this->nextIncompleteStep($session, 'surface_type');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleSurfaceStep(WhatsappOnboardingSession $session, string $token, string $rawText): void
+    {
+        $check = strtolower(trim($token.' '.$rawText));
+
+        $surface = match (true) {
+            str_contains($check, 'surf_synthetic') || trim($token) === '1' || str_contains($check, 'synthetic') || str_contains($check, 'सिंथेटिक') || str_contains($check, 'સિન્થેટિક') || str_contains($check, 'astro') => 'Synthetic',
+            str_contains($check, 'surf_mat') || trim($token) === '2' || str_contains($check, 'mat') || str_contains($check, 'मॅट') || str_contains($check, 'मैट') || str_contains($check, 'મેટ') => 'Mat',
+            str_contains($check, 'surf_natural') || trim($token) === '3' || str_contains($check, 'natural') || str_contains($check, 'grass') || str_contains($check, 'घास') || str_contains($check, 'गवत') || str_contains($check, 'ઘાસ') => 'Natural',
+            str_contains($check, 'surf_indoor') || trim($token) === '4' || str_contains($check, 'indoor') || str_contains($check, 'इनडोर') || str_contains($check, 'इनडोअर') || str_contains($check, 'ઇન્ડોર') || str_contains($check, 'wood') => 'Indoor',
+            default => 'Synthetic',
+        };
+
+        $session->putData('surface_type', $surface);
+        $session->step = $this->nextIncompleteStep($session, 'location');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleLocationStep(WhatsappOnboardingSession $session, string $type, array $msg, string $rawText): void
+    {
+        if ($type === 'location' && isset($msg['location']['latitude'], $msg['location']['longitude'])) {
+            $lat = (float) $msg['location']['latitude'];
+            $lng = (float) $msg['location']['longitude'];
+            $locName = trim((string) ($msg['location']['name'] ?? ''));
+            $locAddr = trim((string) ($msg['location']['address'] ?? ''));
+
+            $resolved = $this->resolveLocationFromCoordinates($lat, $lng, trim($locName.' '.$locAddr));
+
+            $session->putData('latitude', $lat);
+            $session->putData('longitude', $lng);
+            $session->putData('address', $resolved['address']);
+            $session->putData('city', $resolved['city']);
+            $session->putData('state', $resolved['state']);
+            $session->putData('state_code', $resolved['state_code']);
+            $session->step = $this->nextIncompleteStep($session, 'sports');
+            $session->save();
+
+            $this->sendPromptForCurrentStep($session);
+
+            return;
+        }
+
+        $text = trim($rawText);
+        if (mb_strlen($text) < 5) {
+            $err = Tr::text('invalid_location', $session->language, [], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $err);
+            $session->appendMessage('out', $err);
+
+            return;
+        }
+
+        $resolved = $this->resolveLocationFromText($text);
+        $session->putData('latitude', $resolved['latitude']);
+        $session->putData('longitude', $resolved['longitude']);
+        $session->putData('address', $resolved['address']);
+        $session->putData('city', $resolved['city']);
+        $session->putData('state', $resolved['state']);
+        $session->putData('state_code', $resolved['state_code']);
+        $session->step = $this->nextIncompleteStep($session, 'sports');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleSportsStep(WhatsappOnboardingSession $session, string $normalizedText, string $rawText): void
+    {
+        $sports = $this->availableSports();
+        $selectedIds = [];
+        $upper = strtoupper(trim($normalizedText));
+
+        if ($upper === 'ALL' || str_contains($rawText, 'सर्व') || str_contains($rawText, 'सभी') || str_contains($rawText, 'બધા')) {
+            $selectedIds = $sports->pluck('id')->all();
+        } else {
+            // Check numeric indices (1, 2, 3...)
+            preg_match_all('/\d+/', $normalizedText, $numMatches);
+            foreach (($numMatches[0] ?? []) as $numStr) {
+                $idx = ((int) $numStr) - 1;
+                if (isset($sports[$idx])) {
+                    $selectedIds[] = $sports[$idx]->id;
+                }
+            }
+
+            // Also match sport keywords in English & Indian scripts
+            $keywordAliases = [
+                'cricket' => ['cricket', 'box cricket', 'क्रिकेट', 'ક્રિકેટ', 'கிரிக்கெட்', 'క్రికెట్', 'ಕ್ರಿಕೆಟ್'],
+                'football' => ['football', 'soccer', 'futsal', 'फुटबॉल', 'फुटबाल', 'ફૂટબોલ', 'கால்பந்து'],
+                'pickleball' => ['pickle', 'pickleball', 'पिकलबॉल', 'પિકલબોલ'],
+                'badminton' => ['badminton', 'shuttle', 'बॅडमिंटन', 'बैडमिंटन', 'બેડમિન્ટન'],
+                'tennis' => ['tennis', 'टेनिस', 'ટેનિસ'],
+                'volleyball' => ['volleyball', 'व्हॉलीबॉल', 'वॉलीबॉल'],
+            ];
+
+            $lowerInput = mb_strtolower($rawText);
+            foreach ($sports as $sport) {
+                $sLower = mb_strtolower($sport->name);
+                if (str_contains($lowerInput, $sLower)) {
+                    $selectedIds[] = $sport->id;
+                    continue;
+                }
+                foreach ($keywordAliases as $canonical => $aliases) {
+                    if (str_contains($sLower, $canonical)) {
+                        foreach ($aliases as $alias) {
+                            if (str_contains($lowerInput, $alias)) {
+                                $selectedIds[] = $sport->id;
+                                break 2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $selectedIds = array_values(array_unique(array_map('intval', $selectedIds)));
+        if (empty($selectedIds)) {
+            $err = Tr::text('invalid_sports', $session->language, [
+                'sports_list' => $this->formatSportsList($sports),
+            ], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $err);
+            $session->appendMessage('out', $err);
+
+            return;
+        }
+
+        $session->putData('sport_ids', $selectedIds);
+        $session->step = $this->nextIncompleteStep($session, 'hours');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleHoursStep(WhatsappOnboardingSession $session, string $token, string $normalizedText): void
+    {
+        $clean = strtolower(trim($token));
+
+        [$from, $to] = match (true) {
+            $clean === '1' || $clean === 'hrs_6_23' => ['06:00', '23:00'],
+            $clean === '2' || $clean === 'hrs_6_24' => ['06:00', '23:59'],
+            $clean === '3' || $clean === 'hrs_5_24' => ['05:00', '23:59'],
+            $clean === '4' || $clean === 'hrs_24' || str_contains($clean, '24') => ['00:00', '23:59'],
+            default => $this->parseCustomHours($normalizedText) ?? ['06:00', '23:00'],
+        };
+
+        $session->putData('open_from', $from);
+        $session->putData('open_to', $to);
+        $session->step = $this->nextIncompleteStep($session, 'pricing');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handlePricingStep(WhatsappOnboardingSession $session, string $normalizedText): void
+    {
+        $cleaned = str_replace(',', '', $normalizedText);
+        // If user separated two prices by comma like "800, 1200", keep space before stripping thousands commas
+        if (preg_match('/^\s*₹?\s*(\d{2,5})\s*[,\/\-|\s]+\s*₹?\s*(\d{2,5})\s*$/u', trim($normalizedText), $m)) {
+            $nums = [(float) $m[1], (float) $m[2]];
+        } else {
+            preg_match_all('/\d{2,5}(?:\.\d{1,2})?/', $cleaned, $matches);
+            $nums = array_map('floatval', $matches[0] ?? []);
+        }
+
+        $nums = array_values(array_filter($nums, fn ($n) => $n >= 50 && $n <= 50000));
+
+        if (empty($nums)) {
+            $err = Tr::text('invalid_pricing', $session->language, [], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $err);
+            $session->appendMessage('out', $err);
+
+            return;
+        }
+
+        $weekdayRate = $nums[0];
+        $weekendRate = $nums[1] ?? $nums[0];
+
+        $session->putData('weekday_rate', $weekdayRate);
+        $session->putData('weekend_rate', $weekendRate);
+        $session->step = 'photos';
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handlePhotosStep(
+        WhatsappOnboardingSession $session,
+        string $type,
+        array $msg,
+        string $tokenOrText,
+        ?string $overrideMediaToken = null
+    ): void {
+        $photos = (array) $session->getData('photos', []);
+
+        if ($type === 'image') {
+            $savedPath = null;
+            if (! empty($msg['photo_path'])) {
+                $savedPath = (string) $msg['photo_path'];
+            } elseif (! empty($msg['image']['id'])) {
+                $savedPath = $this->whatsapp->downloadMedia((string) $msg['image']['id'], $overrideMediaToken);
+            }
+
+            if ($savedPath) {
+                $photos[] = $savedPath;
+                $session->putData('photos', $photos);
+                $session->save();
+
+                if (count($photos) >= 5) {
+                    $this->provisionTurfFromSession($session);
+
+                    return;
+                }
+
+                $ack = Tr::text('photo_received', $session->language, [
+                    'count' => count($photos),
+                    'turf' => $session->getData('turf_name', 'your turf'),
+                ], $session->language_label);
+
+                $this->whatsapp->sendInteractiveButtons($session->mobile, $ack, [
+                    ['id' => 'cmd_done', 'title' => '✅ Submit Turf'],
+                ]);
+                $session->appendMessage('out', $ack);
+
+                return;
+            }
+        }
+
+        $upper = strtoupper(trim($tokenOrText));
+        if (in_array($upper, ['CMD_DONE', 'DONE', 'SUBMIT', 'FINISH', 'OK', 'हो', 'पूर्ण', 'सबमिट', 'ડન'], true) && ! empty($photos)) {
+            $this->provisionTurfFromSession($session);
+
+            return;
+        }
+
+        if (in_array($upper, ['CMD_SKIP', 'SKIP', 'LATER', 'नंतर', 'बाद में', 'પછી'], true)) {
+            $this->provisionTurfFromSession($session);
+
+            return;
+        }
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    /**
+     * Provision the Turf Owner account, 30-day Free Trial, Location, Turf, Photos, Sports, Slots, Pricing, and GST State!
+     */
+    public function provisionTurfFromSession(WhatsappOnboardingSession $session): Turf
+    {
+        $mobile = $session->mobile;
+        $ownerName = trim((string) $session->getData('owner_name', $session->profile_name ?: 'Turf Partner'));
+        $turfName = trim((string) $session->getData('turf_name', "{$ownerName}'s Turf"));
+        $surfaceType = trim((string) $session->getData('surface_type', 'Synthetic'));
+        $lat = (float) $session->getData('latitude', 19.0760);
+        $lng = (float) $session->getData('longitude', 72.8777);
+        $address = trim((string) $session->getData('address', 'India'));
+        $city = trim((string) $session->getData('city', 'Mumbai'));
+        $stateCode = str_pad((string) $session->getData('state_code', '27'), 2, '0', STR_PAD_LEFT);
+        if (! IndianStates::isValid($stateCode)) {
+            $stateCode = '27';
+        }
+        $stateName = IndianStates::name($stateCode) ?? 'Maharashtra';
+
+        $sportIds = array_values(array_filter(array_map('intval', (array) $session->getData('sport_ids', []))));
+        if (empty($sportIds)) {
+            $sportIds = [$this->availableSports()->first()->id];
+        }
+
+        $openFrom = (string) $session->getData('open_from', '06:00');
+        $openTo = (string) $session->getData('open_to', '23:00');
+        $weekdayRate = (float) $session->getData('weekday_rate', 1000);
+        $weekendRate = (float) $session->getData('weekend_rate', $weekdayRate);
+        $photos = array_values(array_filter((array) $session->getData('photos', [])));
+
+        $plainPassword = null;
+        $isNewUser = false;
+
+        [$user, $turf] = DB::transaction(function () use (
+            $mobile,
+            $ownerName,
+            $turfName,
+            $surfaceType,
+            $lat,
+            $lng,
+            $address,
+            $city,
+            $stateCode,
+            $stateName,
+            $sportIds,
+            $openFrom,
+            $openTo,
+            $weekdayRate,
+            $weekendRate,
+            $photos,
+            $session,
+            &$plainPassword,
+            &$isNewUser
+        ) {
+            $turfAdminRole = Role::firstOrCreate(
+                ['name' => 'turf-admin'],
+                ['display_name' => 'Turf Admin']
+            );
+
+            $user = User::where('mobile', $mobile)
+                ->orWhere('mobile', '91'.$mobile)
+                ->orWhere('mobile', '+91'.$mobile)
+                ->first();
+
+            if (! $user) {
+                $isNewUser = true;
+                $plainPassword = 'Turf@'.random_int(1000, 9999);
+                $emailCandidate = "{$mobile}@owner.turf.infoleena.com";
+                if (User::where('email', $emailCandidate)->exists()) {
+                    $emailCandidate = "{$mobile}.".Str::lower(Str::random(4)).'@owner.turf.infoleena.com';
+                }
+
+                $user = User::create([
+                    'name' => $ownerName,
+                    'email' => $emailCandidate,
+                    'mobile' => $mobile,
+                    'password' => Hash::make($plainPassword),
+                    'whatsapp_language' => $session->language,
+                    'promo_notifications_enabled' => true,
+                ]);
+            } else {
+                $user->update([
+                    'name' => $user->name ?: $ownerName,
+                    'whatsapp_language' => $session->language,
+                ]);
+            }
+
+            $user->roles()->syncWithoutDetaching([$turfAdminRole->id]);
+
+            $location = Location::create([
+                'user_id' => $user->id,
+                'name' => $city !== '' ? "{$turfName} ({$city})" : $turfName,
+                'address' => $address,
+                'latitude' => $lat,
+                'longitude' => $lng,
+                'contact_number' => $mobile,
+                'email' => $user->email,
+            ]);
+
+            $hasPhotos = ! empty($photos);
+
+            $turf = Turf::create([
+                'location_id' => $location->id,
+                'name' => $turfName,
+                'type' => $surfaceType,
+                'description' => "Onboarded via WhatsApp ({$session->language_label})",
+                'is_active' => true,
+                'status' => $hasPhotos ? 'Pending' : 'Draft',
+                'onboarded_by' => $user->id,
+                'submitted_at' => $hasPhotos ? now() : null,
+                'is_online_payment_active' => true,
+                'is_pay_at_location_active' => true,
+                'is_booking_open' => true,
+                'booking_open_days' => 15,
+                'is_manager_booking_active' => true,
+            ]);
+
+            foreach ($photos as $idx => $photoPath) {
+                TurfPhoto::create([
+                    'turf_id' => $turf->id,
+                    'photo' => $photoPath,
+                    'is_active' => true,
+                    'sort_order' => $idx + 1,
+                ]);
+            }
+
+            $turf->sports()->sync($sportIds);
+
+            // Attach slots within operating window
+            $matchingSlots = $this->resolveSlotsForWindow($openFrom, $openTo);
+            $slotPivot = [];
+            foreach ($matchingSlots as $slot) {
+                $slotPivot[$slot->id] = ['is_active' => true];
+            }
+            $turf->slots()->sync($slotPivot);
+
+            // Apply weekday / weekend pricing via TurfPricingService
+            if (abs($weekdayRate - $weekendRate) < 0.01) {
+                TurfPricingService::applyPricingToTurf(
+                    $turf,
+                    'yes',
+                    'yes',
+                    $weekdayRate,
+                    [['from' => '00:00', 'to' => '23:59', 'rate' => $weekdayRate]],
+                    []
+                );
+            } else {
+                TurfPricingService::applyPricingToTurf(
+                    $turf,
+                    'no',
+                    'yes',
+                    '',
+                    [],
+                    [
+                        [
+                            'days' => ['mon', 'tue', 'wed', 'thu', 'fri'],
+                            'sameRateThroughoutDay' => 'yes',
+                            'flatRate' => $weekdayRate,
+                            'timeRanges' => [['from' => '00:00', 'to' => '23:59', 'rate' => $weekdayRate]],
+                        ],
+                        [
+                            'days' => ['sat', 'sun'],
+                            'sameRateThroughoutDay' => 'yes',
+                            'flatRate' => $weekendRate,
+                            'timeRanges' => [['from' => '00:00', 'to' => '23:59', 'rate' => $weekendRate]],
+                        ],
+                    ]
+                );
+            }
+
+            TurfSetting::updateOrCreate(
+                ['turf_id' => $turf->id],
+                [
+                    'company_name' => $turfName,
+                    'company_email' => $user->email,
+                    'company_phone' => $mobile,
+                    'address' => $address,
+                    'city' => $city,
+                    'state' => $stateName,
+                    'state_code' => $stateCode,
+                    'country' => 'India',
+                    'is_gst_billing_active' => false,
+                    'gst_pricing_type' => 'included',
+                    'gst_percentage' => 18.00,
+                ]
+            );
+
+            $session->update([
+                'user_id' => $user->id,
+                'turf_id' => $turf->id,
+                'step' => 'completed',
+                'status' => 'completed',
+                'completed_at' => now(),
+                'last_interaction_at' => now(),
+            ]);
+
+            return [$user, $turf];
+        });
+
+        // Start 30-day Free Trial outside transaction (triggers non-blocking CRM sync)
+        $user->startTurfOwnerTrial();
+
+        $stageNote = $turf->status === 'Pending'
+            ? "Completed WhatsApp Turf Onboarding ({$session->language_label}) — Submitted for Verification"
+            : "Completed WhatsApp Turf Onboarding ({$session->language_label}) — Draft Created (Photo Pending)";
+        CrmLeadSyncService::syncTurfOwner($user, $turf, $stageNote);
+
+        // Notify SaaS Admins if submitted for verification
+        if ($turf->status === 'Pending') {
+            try {
+                $admins = User::whereHas('roles', fn ($q) => $q->whereIn('name', ['saas-admin', 'marketing']))->get();
+                if ($admins->isNotEmpty()) {
+                    Notification::send($admins, new TurfSubmittedForVerification($turf));
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Failed notifying admins of WhatsApp-submitted turf: '.$e->getMessage());
+            }
+        }
+
+        // Send celebratory completion WhatsApp message in the owner's preferred language!
+        $passwordLine = ($isNewUser && $plainPassword)
+            ? "\n• Password: *{$plainPassword}*"
+            : "\n• _(Log in with your existing password or WhatsApp OTP)_";
+
+        $tplKey = $turf->status === 'Pending' ? 'completed_pending' : 'completed_draft';
+        $finalMsg = Tr::text($tplKey, $session->language, [
+            'name' => $user->name,
+            'turf' => $turf->name,
+            'login_url' => $turf->status === 'Pending' ? url('/login') : url("/turf/onboarding?turf={$turf->id}&step=3"),
+            'mobile' => $mobile,
+            'password_line' => $passwordLine,
+            'qr_url' => $turf->qrUrl(),
+        ], $session->language_label);
+
+        $this->whatsapp->sendText($mobile, $finalMsg);
+        $session->appendMessage('out', $finalMsg);
+
+        return $turf;
+    }
+
+    /**
+     * Send localized WhatsApp notification when a Turf's verification status changes (Approved / Rejected / Hold).
+     */
+    public function sendVerificationStatusWhatsApp(Turf $turf, string $status): void
+    {
+        $turf->loadMissing(['location.user']);
+        $owner = $turf->location?->user;
+        if (! $owner || empty($owner->mobile)) {
+            return;
+        }
+
+        $lang = $owner->whatsapp_language
+            ?: WhatsappOnboardingSession::where('mobile', WhatsAppService::normalizeTenDigit($owner->mobile))->latest('id')->value('language')
+            ?: 'en';
+        $langLabel = Tr::LABELS[$lang] ?? $lang;
+
+        if ($status === 'Approved') {
+            $body = Tr::text('turf_approved', $lang, [
+                'name' => $owner->name ?: 'Partner',
+                'turf' => $turf->name,
+                'qr_url' => $turf->qrUrl(),
+                'login_url' => url('/login'),
+            ], $langLabel);
+        } else {
+            $body = Tr::text('turf_status_update', $lang, [
+                'name' => $owner->name ?: 'Partner',
+                'turf' => $turf->name,
+                'status' => $status,
+                'login_url' => url('/login'),
+            ], $langLabel);
+        }
+
+        $this->whatsapp->sendText($owner->mobile, $body);
+    }
+
+    /**
+     * Send 1 gentle localized WhatsApp nudge to sessions idle for > $idleMinutes.
+     */
+    public function sendIdleNudges(int $idleMinutes = 180): int
+    {
+        $cutoff = now()->subMinutes($idleMinutes);
+        $sessions = WhatsappOnboardingSession::where('status', 'active')
+            ->whereNull('nudge_sent_at')
+            ->where('step', '!=', 'language')
+            ->where('last_interaction_at', '<=', $cutoff)
+            ->where('last_interaction_at', '>=', now()->subHours(23)) // Stay inside Meta's 24h free reply window
+            ->get();
+
+        $sent = 0;
+        foreach ($sessions as $session) {
+            $msg = Tr::text('idle_nudge', $session->language, [
+                'name' => $session->getData('owner_name', $session->profile_name ?: 'Partner'),
+                'turf' => $session->getData('turf_name', 'your turf'),
+                'step' => ucfirst(str_replace('_', ' ', $session->step)),
+                'onboarding_url' => url('/register'),
+            ], $session->language_label);
+
+            $res = $this->whatsapp->sendText($session->mobile, $msg);
+            if (! empty($res['ok'])) {
+                $session->nudge_sent_at = now();
+                $session->save();
+                $session->appendMessage('out', $msg, 'nudge');
+                $sent++;
+            }
+        }
+
+        return $sent;
+    }
+
+    protected function promptLanguagePicker(WhatsappOnboardingSession $session): array
+    {
+        $body = Tr::text('welcome_pick_lang', 'en');
+        $rows = array_map(fn ($item) => [
+            'id' => $item['id'],
+            'title' => $item['title'],
+            'description' => $item['description'],
+        ], Tr::SUPPORTED_LIST);
+
+        $res = $this->whatsapp->sendInteractiveList($session->mobile, $body, '🌐 Choose Language', $rows);
+        $session->appendMessage('out', $body, 'list');
+
+        return $res;
+    }
+
+    public function sendPromptForCurrentStep(WhatsappOnboardingSession $session): array
+    {
+        $lang = $session->language ?: 'en';
+        $label = $session->language_label ?: (Tr::LABELS[$lang] ?? 'English');
+        $mobile = $session->mobile;
+
+        switch ($session->step) {
+            case 'owner_name':
+                $suggested = trim((string) $session->getData('suggested_name', ''));
+                $hint = $suggested !== '' ? "\n_(Tap below to use *{$suggested}*, or type your name)_" : '';
+                $body = Tr::text('ask_owner_name', $lang, ['suggested_hint' => $hint], $label);
+                $res = $suggested !== ''
+                    ? $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                        ['id' => 'use_suggested_name', 'title' => '✅ '.mb_substr($suggested, 0, 17)],
+                    ])
+                    : $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'turf_name':
+                $body = Tr::text('ask_turf_name', $lang, [
+                    'name' => $session->getData('owner_name', 'Partner'),
+                ], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'surface_type':
+                $body = Tr::text('ask_surface_type', $lang, [
+                    'turf' => $session->getData('turf_name', 'your turf'),
+                ], $label);
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'surf_synthetic', 'title' => '1. Synthetic'],
+                    ['id' => 'surf_mat', 'title' => '2. Cricket Mat'],
+                    ['id' => 'surf_natural', 'title' => '3. Natural Grass'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'location':
+                $body = Tr::text('ask_location', $lang, [
+                    'turf' => $session->getData('turf_name', 'your turf'),
+                ], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'sports':
+                $sports = $this->availableSports();
+                $body = Tr::text('ask_sports', $lang, [
+                    'turf' => $session->getData('turf_name', 'your turf'),
+                    'sports_list' => $this->formatSportsList($sports),
+                ], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'hours':
+                $body = Tr::text('ask_hours', $lang, [
+                    'turf' => $session->getData('turf_name', 'your turf'),
+                ], $label);
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'hrs_6_23', 'title' => '1. 6 AM - 11 PM'],
+                    ['id' => 'hrs_6_24', 'title' => '2. 6 AM - 12 AM'],
+                    ['id' => 'hrs_24', 'title' => '4. Open 24 Hours'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'pricing':
+                $body = Tr::text('ask_pricing', $lang, [], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'photos':
+                $body = Tr::text('ask_photos', $lang, [
+                    'turf' => $session->getData('turf_name', 'your turf'),
+                ], $label);
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'cmd_skip', 'title' => '⏭ Skip Photos'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            default:
+                return $this->promptLanguagePicker($session);
+        }
+    }
+
+    protected function findOrCreateActiveSession(string $mobile, ?string $profileName = null): WhatsappOnboardingSession
+    {
+        $session = WhatsappOnboardingSession::where('mobile', $mobile)
+            ->where('status', 'active')
+            ->latest('id')
+            ->first();
+
+        if ($session) {
+            if ($profileName && ! $session->profile_name) {
+                $session->profile_name = $profileName;
+                if ($this->isCleanPersonName($profileName) && ! $session->getData('suggested_name')) {
+                    $session->putData('suggested_name', $profileName);
+                }
+                $session->save();
+            }
+
+            return $session;
+        }
+
+        return $this->createFreshSession($mobile, $profileName);
+    }
+
+    protected function createFreshSession(
+        string $mobile,
+        ?string $profileName = null,
+        string $lang = 'en',
+        string $langLabel = 'English'
+    ): WhatsappOnboardingSession {
+        $data = [];
+        if ($profileName && $this->isCleanPersonName($profileName)) {
+            $data['suggested_name'] = trim($profileName);
+        }
+
+        $existingUser = User::where('mobile', $mobile)->first();
+        if ($existingUser && $existingUser->whatsapp_language) {
+            $lang = $existingUser->whatsapp_language;
+            $langLabel = Tr::LABELS[$lang] ?? ucfirst($lang);
+        }
+
+        return WhatsappOnboardingSession::create([
+            'mobile' => $mobile,
+            'profile_name' => $profileName ?: ($existingUser?->name),
+            'user_id' => $existingUser?->id,
+            'language' => $lang,
+            'language_label' => $langLabel,
+            'language_selected' => $lang !== 'en' || ($existingUser && $existingUser->whatsapp_language === 'en'),
+            'step' => ($existingUser && $existingUser->whatsapp_language) ? 'owner_name' : 'language',
+            'status' => 'active',
+            'collected_data' => $data,
+            'messages_log' => [],
+            'last_interaction_at' => now(),
+        ]);
+    }
+
+    protected function nextIncompleteStep(WhatsappOnboardingSession $session, string $preferredNext): string
+    {
+        $order = [
+            'owner_name' => fn () => ! empty($session->getData('owner_name')),
+            'turf_name' => fn () => ! empty($session->getData('turf_name')),
+            'surface_type' => fn () => ! empty($session->getData('surface_type')),
+            'location' => fn () => $session->getData('latitude') !== null && $session->getData('longitude') !== null,
+            'sports' => fn () => ! empty($session->getData('sport_ids')),
+            'hours' => fn () => ! empty($session->getData('open_from')),
+            'pricing' => fn () => ! empty($session->getData('weekday_rate')),
+            'photos' => fn () => false,
+        ];
+
+        $started = false;
+        foreach ($order as $step => $isDone) {
+            if ($step === $preferredNext) {
+                $started = true;
+            }
+            if ($started && ! $isDone()) {
+                return $step;
+            }
+        }
+
+        return 'photos';
+    }
+
+    protected function tryPreFillWithAi(WhatsappOnboardingSession $session, string $rawText): void
+    {
+        $sports = $this->availableSports();
+        $extracted = Tr::extractFreeformEntities($rawText, $sports->pluck('name')->all());
+        if (empty($extracted)) {
+            return;
+        }
+
+        if (! empty($extracted['owner_name']) && ! $session->getData('owner_name')) {
+            $session->putData('owner_name', trim((string) $extracted['owner_name']));
+        }
+        if (! empty($extracted['turf_name']) && ! $session->getData('turf_name')) {
+            $session->putData('turf_name', trim((string) $extracted['turf_name']));
+        }
+        if (! empty($extracted['surface_type']) && ! $session->getData('surface_type')) {
+            $session->putData('surface_type', trim((string) $extracted['surface_type']));
+        }
+        if ((! empty($extracted['address']) || ! empty($extracted['city'])) && $session->getData('latitude') === null) {
+            $locStr = trim(($extracted['address'] ?? '').' '.($extracted['city'] ?? '').' '.($extracted['state'] ?? ''));
+            $loc = $this->resolveLocationFromText($locStr);
+            $session->putData('latitude', $loc['latitude']);
+            $session->putData('longitude', $loc['longitude']);
+            $session->putData('address', $loc['address']);
+            $session->putData('city', $loc['city']);
+            $session->putData('state', $loc['state']);
+            $session->putData('state_code', $loc['state_code']);
+        }
+        if (! empty($extracted['sports']) && is_array($extracted['sports']) && empty($session->getData('sport_ids'))) {
+            $ids = [];
+            foreach ($extracted['sports'] as $sName) {
+                foreach ($sports as $sp) {
+                    if (stripos($sp->name, (string) $sName) !== false || stripos((string) $sName, $sp->name) !== false) {
+                        $ids[] = $sp->id;
+                    }
+                }
+            }
+            if (! empty($ids)) {
+                $session->putData('sport_ids', array_values(array_unique($ids)));
+            }
+        }
+        if (! empty($extracted['open_from']) && ! empty($extracted['open_to']) && ! $session->getData('open_from')) {
+            $session->putData('open_from', (string) $extracted['open_from']);
+            $session->putData('open_to', (string) $extracted['open_to']);
+        }
+        if (! empty($extracted['weekday_rate']) && ! $session->getData('weekday_rate')) {
+            $wDay = (float) $extracted['weekday_rate'];
+            $wEnd = ! empty($extracted['weekend_rate']) ? (float) $extracted['weekend_rate'] : $wDay;
+            if ($wDay >= 50) {
+                $session->putData('weekday_rate', $wDay);
+                $session->putData('weekend_rate', $wEnd);
+            }
+        }
+
+        $session->save();
+    }
+
+    protected function availableSports()
+    {
+        $sports = Sport::where('is_active', true)->orderBy('id')->get();
+        if ($sports->isNotEmpty()) {
+            return $sports;
+        }
+
+        foreach (['Box Cricket', 'Football', 'Pickleball', 'Badminton'] as $name) {
+            Sport::firstOrCreate(['name' => $name], ['is_active' => true]);
+        }
+
+        return Sport::where('is_active', true)->orderBy('id')->get();
+    }
+
+    protected function formatSportsList($sports): string
+    {
+        $lines = [];
+        foreach ($sports->values() as $idx => $sport) {
+            $num = $idx + 1;
+            $lines[] = "{$num}. {$sport->name}";
+        }
+
+        return implode("\n", $lines);
+    }
+
+    protected function resolveSlotsForWindow(string $from, string $to)
+    {
+        if (Slot::where('is_active', true)->count() === 0) {
+            $cat = SlotCategory::firstOrCreate(['name' => 'Standard'], ['is_active' => true]);
+            for ($h = 0; $h < 24; $h++) {
+                $start = sprintf('%02d:00:00', $h);
+                $end = $h === 23 ? '23:59:00' : sprintf('%02d:00:00', $h + 1);
+                Slot::create([
+                    'slot_category_id' => $cat->id,
+                    'from_time' => $start,
+                    'to_time' => $end,
+                    'duration' => 60,
+                    'is_active' => true,
+                ]);
+            }
+        }
+
+        $allSlots = Slot::where('is_active', true)->orderBy('from_time')->get();
+        $matched = $allSlots->filter(fn (Slot $s) => TurfPricingService::slotMatchesRange((string) $s->from_time, (string) $s->to_time, $from, $to));
+
+        return $matched->isNotEmpty() ? $matched : $allSlots;
+    }
+
+    protected function parseCustomHours(string $text): ?array
+    {
+        if (preg_match('/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|\-|–|ते|से|થી)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/iu', $text, $m)) {
+            $h1 = (int) $m[1];
+            $min1 = isset($m[2]) && $m[2] !== '' ? (int) $m[2] : 0;
+            $ap1 = strtolower($m[3] ?? '');
+            if ($ap1 === 'pm' && $h1 < 12) {
+                $h1 += 12;
+            } elseif ($ap1 === 'am' && $h1 === 12) {
+                $h1 = 0;
+            }
+
+            $h2 = (int) $m[4];
+            $min2 = isset($m[5]) && $m[5] !== '' ? (int) $m[5] : 0;
+            $ap2 = strtolower($m[6] ?? '');
+            if ($ap2 === 'pm' && $h2 < 12) {
+                $h2 += 12;
+            } elseif ($ap2 === 'am' && $h2 === 12) {
+                $h2 = 23;
+                $min2 = 59;
+            } elseif ($ap2 === '' && $h2 <= 12 && $h2 < $h1) {
+                $h2 += 12;
+            }
+
+            $from = sprintf('%02d:%02d', max(0, min(23, $h1)), max(0, min(59, $min1)));
+            $to = $h2 >= 24 ? '23:59' : sprintf('%02d:%02d', max(0, min(23, $h2)), max(0, min(59, $min2)));
+
+            return [$from, $to];
+        }
+
+        return null;
+    }
+
+    protected function resolveLocationFromCoordinates(float $lat, float $lng, string $fallbackAddress = ''): array
+    {
+        $mapsKey = trim((string) (SaasSetting::first()?->google_maps_api_key ?? ''));
+        if ($mapsKey !== '') {
+            try {
+                $res = Http::timeout(6)->get('https://maps.googleapis.com/maps/api/geocode/json', [
+                    'latlng' => "{$lat},{$lng}",
+                    'key' => $mapsKey,
+                ]);
+                if ($res->successful() && ! empty($res->json('results.0'))) {
+                    $parsed = $this->extractGoogleGeocodeResult($res->json('results.0'));
+
+                    return [
+                        'address' => $parsed['address'] ?: ($fallbackAddress ?: "{$lat}, {$lng}"),
+                        'city' => $parsed['city'] ?: 'Mumbai',
+                        'state' => $parsed['state'],
+                        'state_code' => $parsed['state_code'],
+                    ];
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $stateMatch = $this->inferIndianState($fallbackAddress, $lat, $lng);
+
+        return [
+            'address' => $fallbackAddress !== '' ? $fallbackAddress : "GPS Pin ({$lat}, {$lng})",
+            'city' => $stateMatch['city'],
+            'state' => $stateMatch['state'],
+            'state_code' => $stateMatch['state_code'],
+        ];
+    }
+
+    protected function resolveLocationFromText(string $text): array
+    {
+        // Check if text contains `@lat,lng` or `q=lat,lng` from a Google Maps URL
+        if (preg_match('/(?:@|[?&]q=)(-?\d{1,2}\.\d{3,}),\s*(-?\d{1,3}\.\d{3,})/', $text, $m)) {
+            $lat = (float) $m[1];
+            $lng = (float) $m[2];
+            $meta = $this->resolveLocationFromCoordinates($lat, $lng, $text);
+
+            return array_merge($meta, ['latitude' => $lat, 'longitude' => $lng]);
+        }
+
+        $mapsKey = trim((string) (SaasSetting::first()?->google_maps_api_key ?? ''));
+        if ($mapsKey !== '') {
+            try {
+                $res = Http::timeout(6)->get('https://maps.googleapis.com/maps/api/geocode/json', [
+                    'address' => $text.', India',
+                    'key' => $mapsKey,
+                ]);
+                if ($res->successful() && ! empty($res->json('results.0'))) {
+                    $r = $res->json('results.0');
+                    $parsed = $this->extractGoogleGeocodeResult($r);
+
+                    return [
+                        'latitude' => (float) ($r['geometry']['location']['lat'] ?? 19.0760),
+                        'longitude' => (float) ($r['geometry']['location']['lng'] ?? 72.8777),
+                        'address' => $text,
+                        'city' => $parsed['city'] ?: 'Mumbai',
+                        'state' => $parsed['state'],
+                        'state_code' => $parsed['state_code'],
+                    ];
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        $inferred = $this->inferIndianState($text);
+
+        return [
+            'latitude' => $inferred['lat'],
+            'longitude' => $inferred['lng'],
+            'address' => $text,
+            'city' => $inferred['city'],
+            'state' => $inferred['state'],
+            'state_code' => $inferred['state_code'],
+        ];
+    }
+
+    protected function extractGoogleGeocodeResult(array $result): array
+    {
+        $city = '';
+        $stateName = '';
+        foreach ((array) ($result['address_components'] ?? []) as $comp) {
+            $types = (array) ($comp['types'] ?? []);
+            if (in_array('locality', $types, true) || in_array('administrative_area_level_2', $types, true)) {
+                $city = $city ?: (string) ($comp['long_name'] ?? '');
+            }
+            if (in_array('administrative_area_level_1', $types, true)) {
+                $stateName = (string) ($comp['long_name'] ?? '');
+            }
+        }
+
+        $stateCode = $this->matchStateCodeByName($stateName) ?? '27';
+
+        return [
+            'address' => (string) ($result['formatted_address'] ?? ''),
+            'city' => $city,
+            'state' => IndianStates::name($stateCode) ?? 'Maharashtra',
+            'state_code' => $stateCode,
+        ];
+    }
+
+    protected function matchStateCodeByName(string $text): ?string
+    {
+        $lower = mb_strtolower($text);
+        foreach (IndianStates::ALL as $code => $name) {
+            if (str_contains($lower, mb_strtolower($name))) {
+                return $code;
+            }
+        }
+
+        return null;
+    }
+
+    protected function inferIndianState(string $text = '', ?float $lat = null, ?float $lng = null): array
+    {
+        $lower = mb_strtolower($text);
+
+        $cityCatalog = [
+            ['keywords' => ['mumbai', 'मुंबई', 'andheri', 'अंधेरी', 'thane', 'ठाणे', 'ambernath', 'अंबरनाथ', 'kalyan', 'dombivli', 'navi mumbai'], 'city' => 'Mumbai', 'code' => '27', 'lat' => 19.0760, 'lng' => 72.8777],
+            ['keywords' => ['pune', 'पुणे', 'pimpri', 'hinjewadi'], 'city' => 'Pune', 'code' => '27', 'lat' => 18.5204, 'lng' => 73.8567],
+            ['keywords' => ['nagpur', 'नागपूर', 'नागपुर'], 'city' => 'Nagpur', 'code' => '27', 'lat' => 21.1458, 'lng' => 79.0882],
+            ['keywords' => ['nashik', 'नाशिक', 'aurangabad', 'kolhapur', 'maharashtra', 'महाराष्ट्र'], 'city' => 'Nashik', 'code' => '27', 'lat' => 19.9975, 'lng' => 73.7898],
+            ['keywords' => ['ahmedabad', 'અમદાવાદ', 'अहमदाबाद', 'navrangpura', 'નવરંગપુરા', 'gandhinagar'], 'city' => 'Ahmedabad', 'code' => '24', 'lat' => 23.0225, 'lng' => 72.5714],
+            ['keywords' => ['surat', 'સુરત', 'सूरत', 'vadodara', 'વડોદરા', 'rajkot', 'રાજકોટ', 'gujarat', 'ગુજરાત', 'गुजरात'], 'city' => 'Surat', 'code' => '24', 'lat' => 21.1702, 'lng' => 72.8311],
+            ['keywords' => ['bengaluru', 'bangalore', 'बेंगलुरु', 'ಬೆಂಗಳೂರು', 'mysuru', 'karnataka', 'कर्नाटक'], 'city' => 'Bengaluru', 'code' => '29', 'lat' => 12.9716, 'lng' => 77.5946],
+            ['keywords' => ['hyderabad', 'हैदराबाद', 'హైదరాబాద్', 'telangana'], 'city' => 'Hyderabad', 'code' => '36', 'lat' => 17.3850, 'lng' => 78.4867],
+            ['keywords' => ['chennai', 'चेन्नई', 'சென்னை', 'coimbatore', 'tamil nadu'], 'city' => 'Chennai', 'code' => '33', 'lat' => 13.0827, 'lng' => 80.2707],
+            ['keywords' => ['delhi', 'दिल्ली', 'new delhi'], 'city' => 'New Delhi', 'code' => '07', 'lat' => 28.6139, 'lng' => 77.2090],
+            ['keywords' => ['gurugram', 'gurgaon', 'faridabad', 'haryana'], 'city' => 'Gurugram', 'code' => '06', 'lat' => 28.4595, 'lng' => 77.0266],
+            ['keywords' => ['noida', 'lucknow', 'लखनऊ', 'kanpur', 'varanasi', 'uttar pradesh'], 'city' => 'Lucknow', 'code' => '09', 'lat' => 26.8467, 'lng' => 80.9462],
+            ['keywords' => ['jaipur', 'जयपुर', 'udaipur', 'jodhpur', 'rajasthan', 'राजस्थान'], 'city' => 'Jaipur', 'code' => '08', 'lat' => 26.9124, 'lng' => 75.7873],
+            ['keywords' => ['indore', 'इंदौर', 'bhopal', 'भोपाल', 'madhya pradesh'], 'city' => 'Indore', 'code' => '23', 'lat' => 22.7196, 'lng' => 75.8577],
+            ['keywords' => ['kolkata', 'कोलकाता', 'কলকাতা', 'west bengal'], 'city' => 'Kolkata', 'code' => '19', 'lat' => 22.5726, 'lng' => 88.3639],
+            ['keywords' => ['kochi', 'thiruvananthapuram', 'kerala'], 'city' => 'Kochi', 'code' => '32', 'lat' => 9.9312, 'lng' => 76.2673],
+            ['keywords' => ['chandigarh', 'mohali', 'ludhiana', 'amritsar', 'punjab'], 'city' => 'Chandigarh', 'code' => '03', 'lat' => 30.7333, 'lng' => 76.7794],
+            ['keywords' => ['goa', 'panaji', 'margao'], 'city' => 'Panaji', 'code' => '30', 'lat' => 15.4909, 'lng' => 73.8278],
+        ];
+
+        foreach ($cityCatalog as $entry) {
+            foreach ($entry['keywords'] as $kw) {
+                if (str_contains($lower, $kw)) {
+                    return [
+                        'city' => $entry['city'],
+                        'state' => IndianStates::name($entry['code']) ?? 'Maharashtra',
+                        'state_code' => $entry['code'],
+                        'lat' => $lat ?? $entry['lat'],
+                        'lng' => $lng ?? $entry['lng'],
+                    ];
+                }
+            }
+        }
+
+        $matchedCode = $this->matchStateCodeByName($text);
+        if ($matchedCode) {
+            return [
+                'city' => IndianStates::name($matchedCode) ?? 'Mumbai',
+                'state' => IndianStates::name($matchedCode) ?? 'Maharashtra',
+                'state_code' => $matchedCode,
+                'lat' => $lat ?? 19.0760,
+                'lng' => $lng ?? 72.8777,
+            ];
+        }
+
+        // Approximate GPS bounding-box fallback for common Indian regions when only coordinates were sent
+        if ($lat !== null && $lng !== null) {
+            if ($lat >= 20.1 && $lat <= 24.7 && $lng >= 68.1 && $lng <= 74.5) {
+                return ['city' => 'Ahmedabad', 'state' => 'Gujarat', 'state_code' => '24', 'lat' => $lat, 'lng' => $lng];
+            }
+            if ($lat >= 11.5 && $lat <= 18.5 && $lng >= 74.0 && $lng <= 78.6) {
+                return ['city' => 'Bengaluru', 'state' => 'Karnataka', 'state_code' => '29', 'lat' => $lat, 'lng' => $lng];
+            }
+            if ($lat >= 28.3 && $lat <= 28.9 && $lng >= 76.8 && $lng <= 77.4) {
+                return ['city' => 'New Delhi', 'state' => 'Delhi', 'state_code' => '07', 'lat' => $lat, 'lng' => $lng];
+            }
+        }
+
+        return [
+            'city' => 'Mumbai',
+            'state' => 'Maharashtra',
+            'state_code' => '27',
+            'lat' => $lat ?? 19.0760,
+            'lng' => $lng ?? 72.8777,
+        ];
+    }
+
+    protected function isCleanPersonName(string $name): bool
+    {
+        $n = strtolower(trim($name));
+        if ($n === '' || strlen($n) < 2) {
+            return false;
+        }
+        if (preg_match('/^\+?\d[\d\s\-]+$/', $n)) {
+            return false;
+        }
+        foreach (['facebook turf lead', 'turf owner lead', 'meta test', 'test lead', 'valued client'] as $generic) {
+            if (str_contains($n, $generic)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Convert Devanagari (०-९) and Gujarati (૦-૯) digits into standard ASCII digits (0-9).
+     */
+    public static function normalizeIndicDigits(string $input): string
+    {
+        $indic = [
+            '०' => '0', '१' => '1', '२' => '2', '३' => '3', '४' => '4',
+            '५' => '5', '६' => '6', '७' => '7', '८' => '8', '९' => '9',
+            '૦' => '0', '૧' => '1', '૨' => '2', '૩' => '3', '૪' => '4',
+            '૫' => '5', '૬' => '6', '૭' => '7', '૮' => '8', '૯' => '9',
+        ];
+
+        return strtr($input, $indic);
+    }
+}

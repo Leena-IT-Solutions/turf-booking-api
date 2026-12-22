@@ -606,6 +606,13 @@ class NotificationService
         } else {
             self::recordSkipped([$owner->id], 'venue.turf_verification', $title, $body, ['turf_id' => (string) $turf->id], NotificationDelivery::STATUS_SKIPPED_DISABLED, 'email');
         }
+
+        // Also send localized WhatsApp notification in the Turf Owner's preferred language
+        try {
+            app(WhatsAppTurfOnboardingService::class)->sendVerificationStatusWhatsApp($turf, $status);
+        } catch (\Throwable $e) {
+            Log::warning('Failed to send WhatsApp turf verification status alert: '.$e->getMessage());
+        }
     }
 
     /**

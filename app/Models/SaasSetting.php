@@ -45,6 +45,8 @@ class SaasSetting extends Model
         'whatsapp_phone_number_id',
         'whatsapp_business_account_id',
         'whatsapp_otp_template',
+        'whatsapp_onboarding_template',
+        'whatsapp_verify_token',
         'google_maps_api_key',
         'razorpay_key',
         'razorpay_secret',

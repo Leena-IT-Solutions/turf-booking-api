@@ -98,6 +98,9 @@ Route::middleware(['auth'])->group(function () {
     Volt::route('saas/turf-verification', 'saas.turf-verification')
         ->middleware('role:saas-admin|marketing')
         ->name('saas.turf-verification');
+    Volt::route('saas/whatsapp-onboarding', 'saas.whatsapp-onboarding-manager')
+        ->middleware('role:saas-admin|marketing')
+        ->name('saas.whatsapp-onboarding');
     Volt::route('saas/subscription-packages', 'saas.subscription-package-manager')
         ->middleware('role:saas-admin')
         ->name('saas.subscription-packages');

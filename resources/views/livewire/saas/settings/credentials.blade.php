@@ -13,6 +13,8 @@ new #[Layout('layouts.app')] class extends Component
     public $whatsapp_phone_number_id = '';
     public $whatsapp_business_account_id = '';
     public $whatsapp_otp_template = 'turf_otp';
+    public $whatsapp_onboarding_template = '';
+    public $whatsapp_verify_token = 'crm_meta_verify_2026';
     public $razorpay_key = '';
     public $razorpay_secret = '';
     public $razorpayx_account_number = '';
@@ -39,6 +41,8 @@ new #[Layout('layouts.app')] class extends Component
         $this->whatsapp_phone_number_id = $setting->whatsapp_phone_number_id;
         $this->whatsapp_business_account_id = $setting->whatsapp_business_account_id;
         $this->whatsapp_otp_template = $setting->whatsapp_otp_template ?: 'turf_otp';
+        $this->whatsapp_onboarding_template = $setting->whatsapp_onboarding_template ?: '';
+        $this->whatsapp_verify_token = $setting->whatsapp_verify_token ?: 'crm_meta_verify_2026';
         $this->razorpay_key = $setting->razorpay_key;
         $this->razorpay_secret = $setting->razorpay_secret;
         $this->razorpayx_account_number = $setting->razorpayx_account_number;
@@ -57,6 +61,8 @@ new #[Layout('layouts.app')] class extends Component
             'whatsapp_phone_number_id' => 'nullable|string|max:255',
             'whatsapp_business_account_id' => 'nullable|string|max:255',
             'whatsapp_otp_template' => 'nullable|string|max:255',
+            'whatsapp_onboarding_template' => 'nullable|string|max:255',
+            'whatsapp_verify_token' => 'nullable|string|max:255',
             'razorpay_key' => 'nullable|string|max:255',
             'razorpay_secret' => 'nullable|string|max:255',
             'razorpayx_account_number' => 'nullable|string|max:255',
@@ -76,6 +82,8 @@ new #[Layout('layouts.app')] class extends Component
             'whatsapp_phone_number_id' => 'nullable|string|max:255',
             'whatsapp_business_account_id' => 'nullable|string|max:255',
             'whatsapp_otp_template' => 'nullable|string|max:255',
+            'whatsapp_onboarding_template' => 'nullable|string|max:255',
+            'whatsapp_verify_token' => 'nullable|string|max:255',
             'razorpay_key' => 'nullable|string|max:255',
             'razorpay_secret' => 'nullable|string|max:255',
             'razorpayx_account_number' => 'nullable|string|max:255',
@@ -94,6 +102,8 @@ new #[Layout('layouts.app')] class extends Component
             'whatsapp_phone_number_id' => $this->whatsapp_phone_number_id,
             'whatsapp_business_account_id' => $this->whatsapp_business_account_id,
             'whatsapp_otp_template' => $this->whatsapp_otp_template,
+            'whatsapp_onboarding_template' => $this->whatsapp_onboarding_template,
+            'whatsapp_verify_token' => $this->whatsapp_verify_token,
             'razorpay_key' => $this->razorpay_key,
             'razorpay_secret' => $this->razorpay_secret,
             'razorpayx_account_number' => $this->razorpayx_account_number,
@@ -246,8 +256,25 @@ new #[Layout('layouts.app')] class extends Component
                     <!-- OTP Template Name -->
                     <div>
                         <x-input-label for="waTemplate" :value="__('Authentication OTP Template Name')" />
-                        <x-text-input wire:model.live.debounce.250ms="whatsapp_otp_template" id="waTemplate" type="text" class="mt-1.5 block w-full font-mono text-xs" placeholder="e.g. turf_otp" />
+                        <x-text-input wire:model.live.debounce.250ms="whatsapp_otp_template" id="waTemplate" name="whatsapp_otp_template" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" class="mt-1.5 block w-full font-mono text-xs" placeholder="e.g. turf_otp" />
                         <x-input-error :messages="$errors->get('whatsapp_otp_template')" class="mt-2" />
+                    </div>
+
+                    <!-- Turf Onboarding Template Name -->
+                    <div>
+                        <x-input-label for="waOnboardTemplate" :value="__('Turf Onboarding Invite Template Name (Optional)')" />
+                        <x-text-input wire:model.live.debounce.250ms="whatsapp_onboarding_template" id="waOnboardTemplate" name="whatsapp_onboarding_template" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" class="mt-1.5 block w-full font-mono text-xs" placeholder="e.g. turf_partner_welcome" />
+                        <x-input-error :messages="$errors->get('whatsapp_onboarding_template')" class="mt-2" />
+                    </div>
+
+                    <!-- Webhook Verify Token -->
+                    <div class="md:col-span-2">
+                        <x-input-label for="waVerifyToken" :value="__('WhatsApp Webhook Verify Token')" />
+                        <x-text-input wire:model.live.debounce.250ms="whatsapp_verify_token" id="waVerifyToken" name="whatsapp_verify_token" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" class="mt-1.5 block w-full font-mono text-xs" placeholder="crm_meta_verify_2026" />
+                        <p class="mt-1 text-[11px] text-gray-500">
+                            Direct Webhook URL: <code class="font-mono text-indigo-600 select-all">{{ url('/api/whatsapp/webhook') }}</code>
+                            · CRM Bridge URL: <code class="font-mono text-emerald-600 select-all">{{ url('/api/webhooks/whatsapp-onboarding') }}</code>
+                        </p>
                     </div>
 
                     <!-- Access Token (Full Width) -->

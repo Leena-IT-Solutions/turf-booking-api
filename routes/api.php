@@ -17,6 +17,9 @@ Route::post('/login', [AuthController::class, 'login']);
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:5,1');
 Route::match(['get', 'post'], '/whatsapp/webhook', [WhatsAppWebhookController::class, 'handle']);
+Route::post('/webhooks/whatsapp-onboarding', [WhatsAppWebhookController::class, 'handleCrmBridge']);
+Route::post('/webhooks/whatsapp-onboarding/invite', [WhatsAppWebhookController::class, 'inviteFromCrm']);
+Route::get('/webhooks/whatsapp-onboarding/status/{mobile}', [WhatsAppWebhookController::class, 'sessionStatus']);
 Route::post('/razorpay/payout-webhook', [RazorpayPayoutWebhookController::class, 'handle']);
 
 Route::post('/send-whatsapp-otp', [AuthController::class, 'sendWhatsAppOtp'])->middleware('throttle:5,1');
