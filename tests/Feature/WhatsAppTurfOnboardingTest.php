@@ -340,6 +340,68 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $turf1->refresh();
         $this->assertSame('Vikram Premier Arena', $turf1->name);
         $this->assertSame('Natural', $turf1->type);
+
+        // 9. Existing owner accidentally starts NEW turf onboarding, then hits EXIT / 0 -> cancels & redirects to Partner Main Menu!
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'NEW']]);
+        $accidentalSession = WhatsappOnboardingSession::where('mobile', '9833112233')->latest('id')->firstOrFail();
+        $this->assertSame('turf_name', $accidentalSession->step);
+
+        $this->sendWaWebhook($phone, [
+            'type' => 'interactive',
+            'interactive' => ['button_reply' => ['id' => 'cmd_exit', 'title' => '❌ Exit Setup']],
+        ]);
+
+        $accidentalSession->refresh();
+        $this->assertSame('home_menu', $accidentalSession->step);
+        $this->assertSame(2, $owner->manageableTurfs()->count()); // No junk 3rd turf created!
+
+        // From Partner Main Menu, option 2 shows My Turfs & QR Links, option 1 opens Turf Selector / Update Menu
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '2']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]);
+        $accidentalSession->refresh();
+        $this->assertSame('select_turf', $accidentalSession->step);
+    }
+
+    public function test_visitor_who_starts_onboarding_mistakenly_can_exit_to_guest_main_menu_and_browse_options(): void
+    {
+        Http::fake([
+            'https://graph.facebook.com/v21.0/1235536072981098/messages' => Http::response([
+                'messages' => [['id' => 'wamid.exit123']],
+            ], 200),
+            'https://crm.infoleena.com/*' => Http::response(['status' => 'LEAD_INGESTED'], 201),
+        ]);
+
+        $phone = '919844556677';
+
+        // Visitor starts onboarding by mistake, enters name, then taps "❌ Exit Setup" at turf_name
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Start in English']], 'Aarav');
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Aarav Mehta']]);
+
+        $session = WhatsappOnboardingSession::where('mobile', '9844556677')->latest('id')->firstOrFail();
+        $this->assertSame('turf_name', $session->step);
+
+        // User types "EXIT" -> must NOT be saved as turf_name; must redirect to home_menu!
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'EXIT']]);
+        $session->refresh();
+        $this->assertSame('home_menu', $session->step);
+        $this->assertNull($session->getData('turf_name'));
+
+        // Idle nudge command must NOT nudge someone sitting on home_menu
+        $session->update(['last_interaction_at' => now()->subHours(4)]);
+        $this->artisan('whatsapp:onboarding-nudges --minutes=180')->assertSuccessful();
+        $this->assertNull($session->fresh()->nudge_sent_at);
+
+        // From Guest Main Menu: 1 = Book a Turf to Play, 3 = Partner Benefits, 4 = Request Demo/Support (syncs to CRM)
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '3']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '4']]);
+
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'crm.infoleena.com'));
+
+        // Later, choosing 2 ("List / Onboard Turf") cleanly restarts onboarding
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '2']]);
+        $freshSession = WhatsappOnboardingSession::where('mobile', '9844556677')->latest('id')->firstOrFail();
+        $this->assertSame('owner_name', $freshSession->step);
     }
 
     protected function sendWaWebhook(string $from, array $messagePart, string $profileName = 'Turf Partner'): void
