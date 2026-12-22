@@ -242,6 +242,12 @@ class WhatsAppTurfOnboardingService
             return null;
         }
 
+        // Deduplicate inbound WhatsApp message ID (`wamid`) so dual-app webhooks or Meta retries never double-process a tap!
+        $msgId = trim((string) ($msg['id'] ?? ''));
+        if ($msgId !== '' && ! \Illuminate\Support\Facades\Cache::add('wa_inbound_seen_'.$msgId, true, now()->addHours(6))) {
+            return WhatsappOnboardingSession::where('mobile', $mobile)->latest('id')->first();
+        }
+
         $profileName = trim((string) ($msg['profile_name'] ?? ''));
         $type = strtolower((string) ($msg['type'] ?? 'text'));
 
@@ -310,10 +316,10 @@ class WhatsAppTurfOnboardingService
                 return $latestSession;
             }
 
-            if (in_array($upperCmd, ['0', 'EXIT', 'QUIT', 'HOME', 'MAIN MENU', 'CMD_EXIT', 'CMD_HOME'], true)) {
-                $latestSession->appendMessage('in', $rawText ?: 'EXIT', $type);
+            if (in_array($upperCmd, ['0', 'EXIT', 'QUIT', 'HOME', 'MAIN MENU', 'MENU', 'CMD_EXIT', 'CMD_HOME'], true)) {
+                $latestSession->appendMessage('in', $rawText ?: 'MENU', $type);
 
-                return $this->exitToHomeMenu($latestSession, $existingOwner, $existingTurfs);
+                return $this->exitToHomeMenu($latestSession, $existingOwner, $existingTurfs, false);
             }
 
             // Open Interactive Turf Update Flow (or Multi-Turf Selector if 2+ turfs & user asked to switch)
@@ -373,7 +379,10 @@ class WhatsAppTurfOnboardingService
 
         // Global command: EXIT / 0 / CANCEL / HOME / STOP -> cancels accidental onboarding and redirects to Main Menu!
         if ($this->isExitToHomeCommand($upperCmd, $rawText, $session->step, $existingTurfs->isNotEmpty())) {
-            return $this->exitToHomeMenu($session, $existingOwner, $existingTurfs);
+            $isCancelAction = ! in_array($upperCmd, ['MENU', 'HOME', 'MAIN MENU', 'CMD_HOME'], true)
+                && ! in_array(trim($rawText), ['मेनू', 'मेनु', 'मुख्य मेनू'], true);
+
+            return $this->exitToHomeMenu($session, $existingOwner, $existingTurfs, $isCancelAction);
         }
 
         // Global command: NEW (force fresh new turf onboarding)
@@ -2080,14 +2089,20 @@ class WhatsAppTurfOnboardingService
         return in_array($u, ['0', 'EXIT', 'QUIT', 'CANCEL', 'MENU', 'MAIN MENU', 'HOME', 'STOP', 'BACK', 'HELP', 'LANG', 'LANGUAGE', 'NEW', 'UPDATE', 'EDIT', 'RESTART', 'RESET'], true);
     }
 
-    protected function exitToHomeMenu(WhatsappOnboardingSession $session, ?User $existingOwner = null, $existingTurfs = null): WhatsappOnboardingSession
-    {
+    protected function exitToHomeMenu(
+        WhatsappOnboardingSession $session,
+        ?User $existingOwner = null,
+        $existingTurfs = null,
+        bool $announceCancellationIfInSetup = true
+    ): WhatsappOnboardingSession {
         $existingOwner = $existingOwner ?: ($session->user ?: $this->findOwnerByMobile($session->mobile));
         $existingTurfs = $existingTurfs ?: $this->ownerTurfs($existingOwner, $session);
 
-        // Clear any unsubmitted partial onboarding fields so a future intentional onboarding starts clean
+        // Only show "Turf setup cancelled" ONCE when actually aborting an in-progress onboarding step!
         $onboardingSteps = ['owner_name', 'turf_name', 'surface_type', 'location', 'sports', 'hours', 'pricing', 'photos'];
-        if (in_array($session->step, $onboardingSteps, true)) {
+        $wasInActiveSetup = in_array($session->step, $onboardingSteps, true);
+
+        if ($wasInActiveSetup) {
             $cleanData = [];
             if ($session->getData('suggested_name')) {
                 $cleanData['suggested_name'] = $session->getData('suggested_name');
@@ -2107,12 +2122,12 @@ class WhatsAppTurfOnboardingService
         $session->language_selected = true;
         $session->save();
 
-        $this->promptHomeMenu($session);
+        $this->promptHomeMenu($session, $announceCancellationIfInSetup && $wasInActiveSetup);
 
         return $session;
     }
 
-    protected function promptHomeMenu(WhatsappOnboardingSession $session): array
+    protected function promptHomeMenu(WhatsappOnboardingSession $session, bool $showCancelledNotice = false): array
     {
         $owner = $session->user ?: $this->findOwnerByMobile($session->mobile);
         $turfs = $this->ownerTurfs($owner, $session);
@@ -2121,9 +2136,15 @@ class WhatsAppTurfOnboardingService
         $lang = $session->language ?: 'en';
         $label = $session->language_label ?: (Tr::LABELS[$lang] ?? 'English');
 
-        $bodyKey = $hasTurfs ? 'onboarding_exited_owner' : 'onboarding_exited_guest';
-        $body = Tr::text($bodyKey, $lang, [
+        $playStoreUrl = (string) config('deeplink.play_store_url', 'https://play.google.com/store/apps/details?id=com.infoleena.turf.booking');
+        $appStoreUrl = (string) config('deeplink.app_store_url', 'https://apps.apple.com/app/turfbooking');
+
+        $prefix = $showCancelledNotice ? Tr::text('exit_cancelled_prefix', $lang, [], $label) : '';
+        $bodyKey = $hasTurfs ? 'home_menu_owner' : 'home_menu_guest';
+        $body = $prefix.Tr::text($bodyKey, $lang, [
             'name' => $owner?->name ?? ($session->getData('owner_name') ?: ($session->getData('suggested_name') ?: ($session->profile_name ?: 'Partner'))),
+            'play_store_url' => $playStoreUrl,
+            'app_store_url' => $appStoreUrl,
         ], $label);
 
         $rows = Tr::homeMenuRows($hasTurfs);
@@ -2144,15 +2165,19 @@ class WhatsAppTurfOnboardingService
         $lang = $session->language ?: 'en';
         $label = $session->language_label ?: (Tr::LABELS[$lang] ?? 'English');
 
-        // Determine selected menu action (supports both interactive IDs and numbered 1..6 / 1..5 replies!)
+        $playStoreUrl = (string) config('deeplink.play_store_url', 'https://play.google.com/store/apps/details?id=com.infoleena.turf.booking');
+        $appStoreUrl = (string) config('deeplink.app_store_url', 'https://apps.apple.com/app/turfbooking');
+
+        // Determine selected menu action (supports both interactive IDs and numbered replies!)
         if ($hasTurfs) {
             $action = match (true) {
                 $clean === '1' || $clean === 'menu_update_turf' || str_contains($combined, 'update') || str_contains($combined, 'edit') => 'update_turf',
                 $clean === '2' || $clean === 'menu_my_turfs' || str_contains($combined, 'qr') || str_contains($combined, 'link') || str_contains($combined, 'my turf') => 'my_turfs',
                 $clean === '3' || $clean === 'cmd_new' || str_contains($combined, 'add') || str_contains($combined, 'new') || str_contains($combined, 'onboard') => 'start_onboarding',
                 $clean === '4' || $clean === 'menu_book_turf' || str_contains($combined, 'book') || str_contains($combined, 'play') => 'book_turf',
-                $clean === '5' || $clean === 'menu_support' || str_contains($combined, 'support') || str_contains($combined, 'help') || str_contains($combined, 'demo') => 'support',
-                $clean === '6' || $clean === 'cmd_lang' || str_contains($combined, 'lang') => 'change_lang',
+                $clean === '5' || $clean === 'menu_download_app' || str_contains($combined, 'download') || str_contains($combined, 'app') || str_contains($combined, 'apk') => 'download_app',
+                $clean === '6' || $clean === 'menu_support' || str_contains($combined, 'support') || str_contains($combined, 'help') || str_contains($combined, 'demo') => 'support',
+                $clean === '7' || $clean === 'cmd_lang' || str_contains($combined, 'lang') => 'change_lang',
                 default => null,
             };
         } else {
@@ -2161,7 +2186,8 @@ class WhatsAppTurfOnboardingService
                 $clean === '2' || $clean === 'cmd_new' || str_contains($combined, 'onboard') || str_contains($combined, 'list') || str_contains($combined, 'register') => 'start_onboarding',
                 $clean === '3' || $clean === 'menu_partner_info' || str_contains($combined, 'benefit') || str_contains($combined, 'trial') || str_contains($combined, 'pric') || str_contains($combined, 'commission') => 'partner_info',
                 $clean === '4' || $clean === 'menu_support' || str_contains($combined, 'support') || str_contains($combined, 'help') || str_contains($combined, 'demo') || str_contains($combined, 'call') => 'support',
-                $clean === '5' || $clean === 'cmd_lang' || str_contains($combined, 'lang') => 'change_lang',
+                $clean === '5' || $clean === 'menu_download_app' || str_contains($combined, 'download') || str_contains($combined, 'app') || str_contains($combined, 'apk') => 'download_app',
+                $clean === '6' || $clean === 'cmd_lang' || str_contains($combined, 'lang') => 'change_lang',
                 default => null,
             };
         }
@@ -2203,6 +2229,22 @@ class WhatsAppTurfOnboardingService
             case 'book_turf':
                 $msg = Tr::text('menu_book_turf_reply', $lang, [
                     'web_url' => url('/'),
+                    'app_url' => url('/download'),
+                    'play_store_url' => $playStoreUrl,
+                    'app_store_url' => $appStoreUrl,
+                ], $label);
+                $this->whatsapp->sendInteractiveButtons($session->mobile, $msg, [
+                    ['id' => 'cmd_new', 'title' => '🏟️ List My Turf'],
+                    ['id' => 'cmd_home', 'title' => '🏠 Main Menu'],
+                ]);
+                $session->appendMessage('out', $msg);
+
+                return;
+
+            case 'download_app':
+                $msg = Tr::text('menu_download_app_reply', $lang, [
+                    'play_store_url' => $playStoreUrl,
+                    'app_store_url' => $appStoreUrl,
                     'app_url' => url('/download'),
                 ], $label);
                 $this->whatsapp->sendInteractiveButtons($session->mobile, $msg, [

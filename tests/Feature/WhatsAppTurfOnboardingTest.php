@@ -391,10 +391,18 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->artisan('whatsapp:onboarding-nudges --minutes=180')->assertSuccessful();
         $this->assertNull($session->fresh()->nudge_sent_at);
 
-        // From Guest Main Menu: 1 = Book a Turf to Play, 3 = Partner Benefits, 4 = Request Demo/Support (syncs to CRM)
+        // From Guest Main Menu: 1 = Book a Turf to Play, 3 = Partner Benefits, 4 = Request Demo/Support (syncs to CRM), 5 = Download Mobile App
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]);
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '3']]);
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '4']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '5']]);
+
+        // Re-opening MENU from home_menu must show clean Main Menu WITHOUT "Turf setup cancelled"
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'MENU']]);
+        $lastLogBody = collect($session->fresh()->messages_log)->last()['body'] ?? '';
+        $this->assertStringNotContainsString('cancelled', strtolower($lastLogBody));
+        $this->assertStringContainsString('play.google.com/store/apps/details?id=com.infoleena.turf.booking', $lastLogBody);
+        $this->assertStringContainsString('apps.apple.com/app/turfbooking', $lastLogBody);
 
         Http::assertSent(fn ($req) => str_contains($req->url(), 'crm.infoleena.com'));
 
