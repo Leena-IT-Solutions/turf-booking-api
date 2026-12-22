@@ -39,11 +39,17 @@ class WhatsAppOnboardingTranslations
         ];
     }
 
-    public static function homeMenuRows(bool $hasExistingTurfs = false): array
+    public static function homeMenuRows(bool $hasExistingTurfs = false, ?string $currentTurfName = null, int $turfCount = 0): array
     {
         if ($hasExistingTurfs) {
-            return [
-                ['id' => 'menu_update_turf', 'title' => '1. Update My Turf', 'description' => 'Edit pricing, hours, photos, location, payout'],
+            $rows = [
+                [
+                    'id' => 'menu_update_turf',
+                    'title' => '1. Update Current Turf',
+                    'description' => $currentTurfName
+                        ? mb_substr("Edit {$currentTurfName} pricing, hours, photos", 0, 72)
+                        : 'Edit pricing, hours, photos, location, payout',
+                ],
                 ['id' => 'menu_my_turfs', 'title' => '2. My Turf & QR Link', 'description' => 'View booking link, status & partner login'],
                 ['id' => 'cmd_new', 'title' => '3. Add Another Turf', 'description' => 'Onboard a new turf or court'],
                 ['id' => 'menu_book_turf', 'title' => '4. Book a Turf (Player)', 'description' => 'Browse & book nearby turfs to play'],
@@ -51,15 +57,26 @@ class WhatsAppOnboardingTranslations
                 ['id' => 'menu_support', 'title' => '6. Talk to Support', 'description' => 'Get help or request a callback'],
                 ['id' => 'cmd_lang', 'title' => '7. Change Language', 'description' => 'Switch WhatsApp conversation language'],
             ];
+
+            if ($turfCount > 1) {
+                $rows[] = [
+                    'id' => 'cmd_switch_turf',
+                    'title' => '8. Switch Active Turf',
+                    'description' => "Select another turf ({$turfCount} turfs)",
+                ];
+            }
+
+            return $rows;
         }
 
         return [
             ['id' => 'menu_book_turf', 'title' => '1. Book a Turf to Play', 'description' => 'Find & book sports turfs near you'],
             ['id' => 'cmd_new', 'title' => '2. List / Onboard Turf', 'description' => 'Register your venue (30-Day Free Trial)'],
-            ['id' => 'menu_partner_info', 'title' => '3. Partner Benefits', 'description' => '0% commission trial, QR standee & payouts'],
-            ['id' => 'menu_support', 'title' => '4. Request Demo / Help', 'description' => 'Ask our team to call you back'],
-            ['id' => 'menu_download_app', 'title' => '5. Download Mobile App', 'description' => 'Get Android (Google Play) & iOS App links'],
-            ['id' => 'cmd_lang', 'title' => '6. Change Language', 'description' => 'Switch WhatsApp conversation language'],
+            ['id' => 'menu_update_turf', 'title' => '3. Update Current Turf', 'description' => 'Edit pricing, hours, photos, location, payout'],
+            ['id' => 'menu_partner_info', 'title' => '4. Partner Benefits', 'description' => '0% commission trial, QR standee & payouts'],
+            ['id' => 'menu_support', 'title' => '5. Request Demo / Help', 'description' => 'Ask our team to call you back'],
+            ['id' => 'menu_download_app', 'title' => '6. Download Mobile App', 'description' => 'Get Android (Google Play) & iOS App links'],
+            ['id' => 'cmd_lang', 'title' => '7. Change Language', 'description' => 'Switch WhatsApp conversation language'],
         ];
     }
 
@@ -289,8 +306,9 @@ class WhatsAppOnboardingTranslations
                 'draft_promoted_to_pending' => "\n🎉 All required details & photo are complete — *{turf}* is now *submitted for verification*!",
                 'exit_footer_hint' => "\n\n_(Reply *0* or *EXIT* anytime to cancel & open Main Menu)_",
                 'exit_cancelled_prefix' => "🛑 *Turf setup cancelled.*\n\n",
-                'home_menu_owner' => "🏠 *TurfBooking Partner Main Menu* (*{name}*)\nChoose an option below (*1–7*):\n1️⃣ Update Existing Turf\n2️⃣ My Turf & QR Booking Link\n3️⃣ Add Another Turf\n4️⃣ Book a Turf (Player)\n5️⃣ Download Mobile App\n6️⃣ Talk to Support\n7️⃣ Change Language\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
-                'home_menu_guest' => "🏠 *TurfBooking Main Menu*\nHow can we help you today? (*1–6*):\n1️⃣ Book a Turf to Play\n2️⃣ List / Onboard My Turf *(0% Commission · 30-Day Free Trial)*\n3️⃣ Partner Pricing & Benefits\n4️⃣ Request Demo Call / Support\n5️⃣ Download Mobile App\n6️⃣ Change Language\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_owner' => "🏠 *TurfBooking Partner Main Menu* (*{name}*){current_turf_line}\nChoose an option below (*1–{max_opt}*):\n1️⃣ Update Current Turf\n2️⃣ My Turf & QR Booking Link\n3️⃣ Add Another Turf\n4️⃣ Book a Turf (Player)\n5️⃣ Download Mobile App\n6️⃣ Talk to Support\n7️⃣ Change Language{switch_turf_line}\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_guest' => "🏠 *TurfBooking Main Menu*\nHow can we help you today? (*1–7*):\n1️⃣ Book a Turf to Play\n2️⃣ List / Onboard My Turf *(0% Commission · 30-Day Free Trial)*\n3️⃣ Update Current Turf\n4️⃣ Partner Pricing & Benefits\n5️⃣ Request Demo Call / Support\n6️⃣ Download Mobile App\n7️⃣ Change Language\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'menu_no_turf_found_reply' => "🏟️ *No Registered Turf Found for +91 {mobile}*\n\nWe couldn't find an existing turf linked to this WhatsApp number yet.\n\n• Tap *🚀 Onboard Turf* below to list your turf in 2 minutes *(0% Commission · 30-Day Free Trial)*.\n• If your turf is registered under another mobile number, message us from that WhatsApp number or log in at: {login_url}",
                 'menu_book_turf_reply' => "🏏 *Book a Sports Turf or Box Cricket Near You!*\n\n• 🌐 Browse & Book Online: {web_url}\n• 🤖 Android App (Google Play): {play_store_url}\n• 🍎 iOS App (App Store): {app_store_url}\n\n_(Reply *MENU* anytime to return to Main Menu.)_",
                 'menu_download_app_reply' => "📲 *Download the Official TurfBooking Mobile App*\n_(Manage turf bookings, walk-ins, payouts & book nearby venues!)_\n\n🤖 *Google Play (Android):*\n{play_store_url}\n\n🍎 *App Store (iPhone / iOS):*\n{app_store_url}\n\n🌐 Web Portal: {app_url}\n\n_(Reply *MENU* anytime for Main Menu.)_",
                 'menu_partner_info_reply' => "🏟️ *Why List Your Turf on TurfBooking?*\n\n✅ *0% Commission* for your first 30-Day Free Trial\n✅ Instant *QR Code Standee* for zero-hassle player bookings\n✅ Manage *Online + Walk-in Slots* in one live calendar\n✅ Direct *UPI & Bank Payouts* + automated GST invoices\n\n🔗 Learn more: {partner_url}\nReply *ONBOARD* (or *2*) whenever you're ready to list your turf!",
@@ -329,8 +347,9 @@ class WhatsAppOnboardingTranslations
                 'draft_promoted_to_pending' => "\n🎉 सभी ज़रूरी जानकारी और फोटो पूरी हो गई हैं — *{turf}* अब *वेरिफिकेशन के लिए सबमिट* हो गया है!",
                 'exit_footer_hint' => "\n\n_(कैंसल करने और मेन मेनू के लिए कभी भी *0* या *EXIT* लिखें)_",
                 'exit_cancelled_prefix' => "🛑 *टर्फ सेटअप रद्द कर दिया गया है।*\n\n",
-                'home_menu_owner' => "🏠 *TurfBooking पार्टनर मेन मेनू* ({name} जी)\nविकल्प चुनें (*1–7*):\n1️⃣ मौजूदा टर्फ अपडेट करें\n2️⃣ मेरा टर्फ और QR बुकिंग लिंक\n3️⃣ नया टर्फ जोड़ें\n4️⃣ खेलने के लिए टर्फ बुक करें\n5️⃣ मोबाइल ऐप डाउनलोड करें\n6️⃣ सपोर्ट / मदद\n7️⃣ भाषा बदलें\n\n📲 *TurfBooking ऐप डाउनलोड करें:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
-                'home_menu_guest' => "🏠 *TurfBooking मेन मेनू*\nआज हम आपकी क्या मदद कर सकते हैं? (*1–6* चुनें):\n1️⃣ खेलने के लिए टर्फ बुक करें\n2️⃣ अपना टर्फ रजिस्टर करें *(0% कमीशन · 30 दिन फ्री ट्रायल)*\n3️⃣ पार्टनर फायदे और जानकारी\n4️⃣ डेमो कॉल / सपोर्ट\n5️⃣ मोबाइल ऐप डाउनलोड करें\n6️⃣ भाषा बदलें\n\n📲 *TurfBooking ऐप डाउनलोड करें:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_owner' => "🏠 *TurfBooking पार्टनर मेन मेनू* ({name} जी){current_turf_line}\nविकल्प चुनें (*1–{max_opt}*):\n1️⃣ मौजूदा टर्फ अपडेट करें\n2️⃣ मेरा टर्फ और QR बुकिंग लिंक\n3️⃣ नया टर्फ जोड़ें\n4️⃣ खेलने के लिए टर्फ बुक करें\n5️⃣ मोबाइल ऐप डाउनलोड करें\n6️⃣ सपोर्ट / मदद\n7️⃣ भाषा बदलें{switch_turf_line}\n\n📲 *TurfBooking ऐप डाउनलोड करें:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_guest' => "🏠 *TurfBooking मेन मेनू*\nआज हम आपकी क्या मदद कर सकते हैं? (*1–7* चुनें):\n1️⃣ खेलने के लिए टर्फ बुक करें\n2️⃣ अपना टर्फ रजिस्टर करें *(0% कमीशन · 30 दिन फ्री ट्रायल)*\n3️⃣ मौजूदा टर्फ अपडेट करें\n4️⃣ पार्टनर फायदे और जानकारी\n5️⃣ डेमो कॉल / सपोर्ट\n6️⃣ मोबाइल ऐप डाउनलोड करें\n7️⃣ भाषा बदलें\n\n📲 *TurfBooking ऐप डाउनलोड करें:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'menu_no_turf_found_reply' => "🏟️ *+91 {mobile} से जुड़ा कोई टर्फ नहीं मिला*\n\nइस WhatsApp नंबर पर अभी कोई रजिस्टर्ड टर्फ नहीं मिला।\n\n• नया टर्फ 2 मिनट में रजिस्टर करने के लिए नीचे *🚀 Onboard Turf* दबाएं *(0% कमीशन · 30 दिन फ्री ट्रायल)*।\n• यदि आपका टर्फ किसी दूसरे नंबर से रजिस्टर है, तो उसी नंबर से मैसेज करें या लॉगिन करें: {login_url}",
                 'menu_book_turf_reply' => "🏏 *अपने पास स्पोर्ट्स टर्फ या बॉक्स क्रिकेट बुक करें!*\n\n• 🌐 ऑनलाइन बुक करें: {web_url}\n• 🤖 Android ऐप (Google Play): {play_store_url}\n• 🍎 iOS ऐप (App Store): {app_store_url}\n\n_(मेन मेनू के लिए कभी भी *MENU* लिखें।)_",
                 'menu_download_app_reply' => "📲 *TurfBooking मोबाइल ऐप डाउनलोड करें*\n\n🤖 *Google Play (Android):*\n{play_store_url}\n\n🍎 *App Store (iPhone / iOS):*\n{app_store_url}\n\n🌐 वेब पोर्टल: {app_url}\n\n_(मेन मेनू के लिए *MENU* लिखें।)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking पर अपना टर्फ क्यों जोड़ें?*\n\n✅ पहले 30 दिन *0% कमीशन फ्री ट्रायल*\n✅ खिलाड़ियों के लिए तुरंत *QR कोड बुकिंग लिंक*\n✅ *ऑनलाइन + वॉक-इन बुकिंग* एक ही कैलेंडर में\n✅ सीधे *UPI और बैंक पेआउट*\n\n🔗 अधिक जानकारी: {partner_url}\nशुरू करने के लिए कभी भी *2* या *ONBOARD* लिखें!",
@@ -369,8 +388,9 @@ class WhatsAppOnboardingTranslations
                 'draft_promoted_to_pending' => "\n🎉 सर्व आवश्यक माहिती व फोटो पूर्ण झाले आहेत — *{turf}* आता *व्हेरिफिकेशनसाठी सबमिट* झाला आहे!",
                 'exit_footer_hint' => "\n\n_(रद्द करण्यासाठी आणि मुख्य मेनूसाठी कधीही *0* किंवा *EXIT* लिहा)_",
                 'exit_cancelled_prefix' => "🛑 *टर्फ नोंदणी रद्द केली आहे.*\n\n",
-                'home_menu_owner' => "🏠 *TurfBooking पार्टनर मुख्य मेनू* ({name})\nपर्याय निवडा (*1–7*):\n1️⃣ सध्याचा टर्फ अपडेट करा\n2️⃣ माझा टर्फ व QR बुकिंग लिंक\n3️⃣ नवीन टर्फ जोडा\n4️⃣ खेळण्यासाठी टर्फ बुक करा\n5️⃣ मोबाईल अ‍ॅप डाउनलोड करा\n6️⃣ सपोर्ट / मदत\n7️⃣ भाषा बदला\n\n📲 *TurfBooking अ‍ॅप डाउनलोड करा:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
-                'home_menu_guest' => "🏠 *TurfBooking मुख्य मेनू*\nआम्ही तुम्हाला कशी मदत करू शकतो? (*1–6* निवडा):\n1️⃣ खेळण्यासाठी टर्फ बुक करा\n2️⃣ तुमचा टर्फ नोंदणी करा *(0% कमिशन · ३० दिवस फ्री ट्रायल)*\n3️⃣ पार्टनर फायदे व माहिती\n4️⃣ डेमो कॉल / सपोर्ट\n5️⃣ मोबाईल अ‍ॅप डाउनलोड करा\n6️⃣ भाषा बदला\n\n📲 *TurfBooking अ‍ॅप डाउनलोड करा:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_owner' => "🏠 *TurfBooking पार्टनर मुख्य मेनू* ({name}){current_turf_line}\nपर्याय निवडा (*1–{max_opt}*):\n1️⃣ सध्याचा टर्फ अपडेट करा\n2️⃣ माझा टर्फ व QR बुकिंग लिंक\n3️⃣ नवीन टर्फ जोडा\n4️⃣ खेळण्यासाठी टर्फ बुक करा\n5️⃣ मोबाईल अ‍ॅप डाउनलोड करा\n6️⃣ सपोर्ट / मदत\n7️⃣ भाषा बदला{switch_turf_line}\n\n📲 *TurfBooking अ‍ॅप डाउनलोड करा:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_guest' => "🏠 *TurfBooking मुख्य मेनू*\nआम्ही तुम्हाला कशी मदत करू शकतो? (*1–7* निवडा):\n1️⃣ खेळण्यासाठी टर्फ बुक करा\n2️⃣ तुमचा टर्फ नोंदणी करा *(0% कमिशन · ३० दिवस फ्री ट्रायल)*\n3️⃣ सध्याचा टर्फ अपडेट करा\n4️⃣ पार्टनर फायदे व माहिती\n5️⃣ डेमो कॉल / सपोर्ट\n6️⃣ मोबाईल अ‍ॅप डाउनलोड करा\n7️⃣ भाषा बदला\n\n📲 *TurfBooking अ‍ॅप डाउनलोड करा:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'menu_no_turf_found_reply' => "🏟️ *+91 {mobile} या नंबरवर नोंदणीकृत टर्फ आढळला नाही*\n\nया WhatsApp नंबरशी जोडलेला कोणताही टर्फ सध्या आढळला नाही.\n\n• २ मिनिटांत तुमचा टर्फ नोंदणी करण्यासाठी खाली *🚀 Onboard Turf* दाबा *(0% कमिशन · ३० दिवस फ्री ट्रायल)*.\n• जर तुमचा टर्फ दुसऱ्या मोबाईल नंबरवर नोंदणीकृत असेल, तर त्या नंबरवरून मेसेज करा किंवा लॉगिन करा: {login_url}",
                 'menu_book_turf_reply' => "🏏 *तुमच्या जवळील स्पोर्ट्स टर्फ किंवा बॉक्स क्रिकेट बुक करा!*\n\n• 🌐 ऑनलाइन बुकिंग: {web_url}\n• 🤖 Android (Google Play): {play_store_url}\n• 🍎 iOS (App Store): {app_store_url}\n\n_(मुख्य मेनूसाठी कधीही *MENU* लिहा.)_",
                 'menu_download_app_reply' => "📲 *TurfBooking मोबाईल अ‍ॅप डाउनलोड करा*\n\n🤖 *Google Play (Android):*\n{play_store_url}\n\n🍎 *App Store (iPhone / iOS):*\n{app_store_url}\n\n🌐 वेब पोर्टल: {app_url}\n\n_(मुख्य मेनूसाठी *MENU* लिहा.)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking वर तुमचा टर्फ का जोडावा?*\n\n✅ पहिले ३० दिवस *0% कमिशन फ्री ट्रायल*\n✅ खेळाडूंसाठी झटपट *QR कोड बुकिंग लिंक*\n✅ *ऑनलाइन + वॉक-इन स्लॉट्स* एकाच कॅलेंडरमध्ये\n✅ थेट *UPI आणि बँक पेआउट्स*\n\n🔗 अधिक माहिती: {partner_url}\nसुरू करण्यासाठी कधीही *2* किंवा *ONBOARD* लिहा!",
@@ -409,8 +429,9 @@ class WhatsAppOnboardingTranslations
                 'draft_promoted_to_pending' => "\n🎉 બધી વિગતો અને ફોટો પૂર્ણ થઈ ગયા — *{turf}* હવે *વેરિફિકેશન માટે સબમિટ* થઈ ગયું છે!",
                 'exit_footer_hint' => "\n\n_(રદ કરવા અને મુખ્ય મેનુ માટે ગમે ત્યારે *0* અથવા *EXIT* લખો)_",
                 'exit_cancelled_prefix' => "🛑 *ટર્ફ સેટઅપ રદ કરવામાં આવ્યું છે.*\n\n",
-                'home_menu_owner' => "🏠 *TurfBooking પાર્ટનર મુખ્ય મેનુ* ({name})\nવિકલ્પ પસંદ કરો (*1–7*):\n1️⃣ હાલનું ટર્ફ અપડેટ કરો\n2️⃣ મારું ટર્ફ અને QR બુકિંગ લિંક\n3️⃣ નવું ટર્ફ ઉમેરો\n4️⃣ રમવા માટે ટર્ફ બુક કરો\n5️⃣ મોબાઇલ એપ ડાઉનલોડ કરો\n6️⃣ સપોર્ટ / મદદ\n7️⃣ ભાષા બદલો\n\n📲 *TurfBooking એપ ડાઉનલોડ કરો:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
-                'home_menu_guest' => "🏠 *TurfBooking મુખ્ય મેનુ*\nઆજે અમે આપની શું મદદ કરી શકીએ? (*1–6* પસંદ કરો):\n1️⃣ રમવા માટે ટર્ફ બુક કરો\n2️⃣ તમારું ટર્ફ રજીસ્ટર કરો *(0% કમિશન · 30 દિવસ ફ્રી ટ્રાયલ)*\n3️⃣ પાર્ટનર ફાયદા અને માહિતી\n4️⃣ ડેમો કોલ / સપોર્ટ\n5️⃣ મોબાઇલ એપ ડાઉનલોડ કરો\n6️⃣ ભાષા બદલો\n\n📲 *TurfBooking એપ ડાઉનલોડ કરો:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_owner' => "🏠 *TurfBooking પાર્ટનર મુખ્ય મેનુ* ({name}){current_turf_line}\nવિકલ્પ પસંદ કરો (*1–{max_opt}*):\n1️⃣ હાલનું ટર્ફ અપડેટ કરો\n2️⃣ મારું ટર્ફ અને QR બુકિંગ લિંક\n3️⃣ નવું ટર્ફ ઉમેરો\n4️⃣ રમવા માટે ટર્ફ બુક કરો\n5️⃣ મોબાઇલ એપ ડાઉનલોડ કરો\n6️⃣ સપોર્ટ / મદદ\n7️⃣ ભાષા બદલો{switch_turf_line}\n\n📲 *TurfBooking એપ ડાઉનલોડ કરો:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_guest' => "🏠 *TurfBooking મુખ્ય મેનુ*\nઆજે અમે આપની શું મદદ કરી શકીએ? (*1–7* પસંદ કરો):\n1️⃣ રમવા માટે ટર્ફ બુક કરો\n2️⃣ તમારું ટર્ફ રજીસ્ટર કરો *(0% કમિશન · 30 દિવસ ફ્રી ટ્રાયલ)*\n3️⃣ હાલનું ટર્ફ અપડેટ કરો\n4️⃣ પાર્ટનર ફાયદા અને માહિતી\n5️⃣ ડેમો કોલ / સપોર્ટ\n6️⃣ મોબાઇલ એપ ડાઉનલોડ કરો\n7️⃣ ભાષા બદલો\n\n📲 *TurfBooking એપ ડાઉનલોડ કરો:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'menu_no_turf_found_reply' => "🏟️ *+91 {mobile} સાથે જોડાયેલ કોઈ ટર્ફ મળ્યું નથી*\n\nઆ WhatsApp નંબર પર હજુ કોઈ રજીસ્ટર્ડ ટર્ફ મળ્યું નથી.\n\n• 2 મિનિટમાં તમારું ટર્ફ રજીસ્ટર કરવા નીચે *🚀 Onboard Turf* દબાવો *(0% કમિશન · 30 દિવસ ફ્રી ટ્રાયલ)*.\n• જો તમારું ટર્ફ બીજા મોબાઇલ નંબરથી રજીસ્ટર હોય, તો તે નંબર પરથી મેસેજ કરો અથવા લોગિન કરો: {login_url}",
                 'menu_book_turf_reply' => "🏏 *તમારી નજીકનું સ્પોર્ટ્સ ટર્ફ કે બોક્સ ક્રિકેટ બુક કરો!*\n\n• 🌐 ઓનલાઇન બુક કરો: {web_url}\n• 🤖 Android એપ (Google Play): {play_store_url}\n• 🍎 iOS એપ (App Store): {app_store_url}\n\n_(મુખ્ય મેનુ માટે *MENU* લખો.)_",
                 'menu_download_app_reply' => "📲 *TurfBooking મોબાઇલ એપ ડાઉનલોડ કરો*\n\n🤖 *Google Play (Android):*\n{play_store_url}\n\n🍎 *App Store (iPhone / iOS):*\n{app_store_url}\n\n🌐 વેબ પોર્ટલ: {app_url}\n\n_(મુખ્ય મેનુ માટે *MENU* લખો.)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking પર તમારું ટર્ફ કેમ જોડવું?*\n\n✅ પ્રથમ 30 દિવસ *0% કમિશન ફ્રી ટ્રાયલ*\n✅ ખેલાડીઓ માટે *QR કોડ બુકિંગ લિંક*\n✅ *ઓનલાઇન + વોક-ઇન સ્લોટ્સ* મેનેજમેન્ટ\n✅ સીધા *UPI અને બેંક પેઆઉટ*\n\n🔗 વધુ માહિતી: {partner_url}\nશરૂ કરવા *2* અથવા *ONBOARD* લખો!",
@@ -449,8 +470,9 @@ class WhatsAppOnboardingTranslations
                 'draft_promoted_to_pending' => "\n🎉 Sabhi required details aur photo complete ho gayi hain — *{turf}* ab *verification ke liye submit* ho gaya hai!",
                 'exit_footer_hint' => "\n\n_(Cancel karne aur Main Menu ke liye kabhi bhi *0* ya *EXIT* likhein)_",
                 'exit_cancelled_prefix' => "🛑 *Turf setup cancel kar diya gaya hai.*\n\n",
-                'home_menu_owner' => "🏠 *TurfBooking Partner Main Menu* ({name})\nOption choose karein (*1–7*):\n1️⃣ Update Existing Turf\n2️⃣ My Turf & QR Booking Link\n3️⃣ Add Another Turf\n4️⃣ Book a Turf (Player)\n5️⃣ Download Mobile App\n6️⃣ Talk to Support\n7️⃣ Change Language\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
-                'home_menu_guest' => "🏠 *TurfBooking Main Menu*\nAaj hum aapki kya help kar sakte hain? (*1–6* choose karein):\n1️⃣ Book a Turf to Play\n2️⃣ List / Onboard My Turf *(0% Commission · 30-Day Free Trial)*\n3️⃣ Partner Pricing & Benefits\n4️⃣ Request Demo Call / Support\n5️⃣ Download Mobile App\n6️⃣ Change Language\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_owner' => "🏠 *TurfBooking Partner Main Menu* ({name}){current_turf_line}\nOption choose karein (*1–{max_opt}*):\n1️⃣ Update Current Turf\n2️⃣ My Turf & QR Booking Link\n3️⃣ Add Another Turf\n4️⃣ Book a Turf (Player)\n5️⃣ Download Mobile App\n6️⃣ Talk to Support\n7️⃣ Change Language{switch_turf_line}\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'home_menu_guest' => "🏠 *TurfBooking Main Menu*\nAaj hum aapki kya help kar sakte hain? (*1–7* choose karein):\n1️⃣ Book a Turf to Play\n2️⃣ List / Onboard My Turf *(0% Commission · 30-Day Free Trial)*\n3️⃣ Update Current Turf\n4️⃣ Partner Pricing & Benefits\n5️⃣ Request Demo Call / Support\n6️⃣ Download Mobile App\n7️⃣ Change Language\n\n📲 *Download TurfBooking App:*\n• Android: {play_store_url}\n• iOS: {app_store_url}",
+                'menu_no_turf_found_reply' => "🏟️ *+91 {mobile} par koi Registered Turf nahi mila*\n\nIs WhatsApp number se linked koi turf abhi nahi mila.\n\n• 2 minute mein naya turf list karne ke liye neeche *🚀 Onboard Turf* tap karein *(0% Commission · 30-Day Free Trial)*.\n• Agar aapka turf kisi doosre number se registered hai, toh us WhatsApp number se message karein ya login karein: {login_url}",
                 'menu_book_turf_reply' => "🏏 *Apne paas Sports Turf ya Box Cricket Book karein!*\n\n• 🌐 Online Book karein: {web_url}\n• 🤖 Android App (Google Play): {play_store_url}\n• 🍎 iOS App (App Store): {app_store_url}\n\n_(Main Menu ke liye kabhi bhi *MENU* likhein.)_",
                 'menu_download_app_reply' => "📲 *Download Official TurfBooking Mobile App*\n\n🤖 *Google Play (Android):*\n{play_store_url}\n\n🍎 *App Store (iPhone / iOS):*\n{app_store_url}\n\n🌐 Web Portal: {app_url}\n\n_(Main Menu ke liye *MENU* likhein.)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking par apna Turf kyun list karein?*\n\n✅ First 30 days *0% Commission Free Trial*\n✅ Instant *QR Code Standee* for player bookings\n✅ *Online + Walk-in Slots* ek hi calendar mein\n✅ Direct *UPI & Bank Payouts*\n\n🔗 More info: {partner_url}\nReady hone par *2* ya *ONBOARD* likhein!",

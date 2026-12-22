@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Location;
+use App\Models\Role;
 use App\Models\SaasSetting;
 use App\Models\Sport;
 use App\Models\Turf;
@@ -356,11 +357,17 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->assertSame('home_menu', $accidentalSession->step);
         $this->assertSame(2, $owner->manageableTurfs()->count()); // No junk 3rd turf created!
 
-        // From Partner Main Menu, option 2 shows My Turfs & QR Links, option 1 opens Turf Selector / Update Menu
+        // From Partner Main Menu:
+        // option 2 shows My Turfs & QR Links; option 8 opens Turf Selector (`select_turf`); option 1 opens `update_menu` for Current Turf directly!
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '2']]);
-        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '8']]);
         $accidentalSession->refresh();
         $this->assertSame('select_turf', $accidentalSession->step);
+
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'MENU']]);
+        $this->assertSame('home_menu', $accidentalSession->fresh()->step);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]);
+        $this->assertSame('update_menu', $accidentalSession->fresh()->step);
     }
 
     public function test_visitor_who_starts_onboarding_mistakenly_can_exit_to_guest_main_menu_and_browse_options(): void
@@ -392,16 +399,22 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->artisan('whatsapp:onboarding-nudges --minutes=180')->assertSuccessful();
         $this->assertNull($session->fresh()->nudge_sent_at);
 
-        // From Guest Main Menu: 1 = Book a Turf to Play, 3 = Partner Benefits, 4 = Request Demo/Support (syncs to CRM), 5 = Download Mobile App
+        // From Guest Main Menu:
+        // 1 = Book a Turf, 3 = Update Current Turf (present in Main Menu even for guests!), 4 = Partner Benefits, 5 = Request Demo/Support (syncs to CRM), 6 = Download Mobile App
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]);
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '3']]);
+        $noTurfMsg = collect($session->fresh()->messages_log)->last()['body'] ?? '';
+        $this->assertStringContainsString('No Registered Turf Found', $noTurfMsg);
+
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '4']]);
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '5']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '6']]);
 
-        // Re-opening MENU from home_menu must show clean Main Menu WITHOUT "Turf setup cancelled"
+        // Re-opening MENU from home_menu must show clean Main Menu WITH "Update Current Turf" and WITHOUT "Turf setup cancelled"
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'MENU']]);
         $lastLogBody = collect($session->fresh()->messages_log)->last()['body'] ?? '';
         $this->assertStringNotContainsString('cancelled', strtolower($lastLogBody));
+        $this->assertStringContainsString('Update Current Turf', $lastLogBody);
         $this->assertStringContainsString('play.google.com/store/apps/details?id=com.infoleena.turf.booking', $lastLogBody);
         $this->assertStringContainsString('apps.apple.com/in/app/turf-booking/id6788572230', $lastLogBody);
 
@@ -526,6 +539,29 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->assertSame('hi', $guestSession->language);
         $this->assertTrue((bool) $guestSession->language_selected);
         $this->assertSame('home_menu', $guestSession->step);
+        $hindiMenuBody = collect($guestSession->messages_log)->last()['body'] ?? '';
+        $this->assertStringContainsString('मौजूदा टर्फ अपडेट करें', $hindiMenuBody);
+
+        // --- PART D: SaaS Admin without personal turf can open "3. Update Current Turf" from Main Menu, and formatted DB phone numbers match ---
+        $saasRole = Role::firstOrCreate(['name' => 'saas-admin'], ['display_name' => 'SaaS Admin']);
+        $saasAdmin = User::create([
+            'name' => 'Sandeep Rathod',
+            'email' => 'sandeep198558@gmail.com',
+            'mobile' => '+91 96645 88677',
+            'password' => bcrypt('password'),
+            'whatsapp_language' => 'en',
+        ]);
+        $saasAdmin->roles()->syncWithoutDetaching([$saasRole->id]);
+
+        $this->sendWaWebhook('919664588677', ['type' => 'text', 'text' => ['body' => 'MENU']], 'Sandeep Rathod');
+        $adminSession = WhatsappOnboardingSession::where('mobile', '9664588677')->latest('id')->firstOrFail();
+        $this->assertSame('home_menu', $adminSession->step);
+
+        // Choosing 3 ("Update Current Turf") from Main Menu opens `update_menu` for platform turf ($webTurf)
+        $this->sendWaWebhook('919664588677', ['type' => 'text', 'text' => ['body' => '3']], 'Sandeep Rathod');
+        $adminSession->refresh();
+        $this->assertSame('update_menu', $adminSession->step);
+        $this->assertSame($webTurf->id, $adminSession->turf_id);
     }
 
     protected function sendWaWebhook(string $from, array $messagePart, string $profileName = 'Turf Partner'): void
