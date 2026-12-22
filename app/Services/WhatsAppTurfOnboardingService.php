@@ -2137,7 +2137,7 @@ class WhatsAppTurfOnboardingService
         $label = $session->language_label ?: (Tr::LABELS[$lang] ?? 'English');
 
         $playStoreUrl = (string) config('deeplink.play_store_url', 'https://play.google.com/store/apps/details?id=com.infoleena.turf.booking');
-        $appStoreUrl = (string) config('deeplink.app_store_url', 'https://apps.apple.com/app/turfbooking');
+        $appStoreUrl = (string) config('deeplink.app_store_url', 'https://apps.apple.com/in/app/turf-booking/id6788572230');
 
         $prefix = $showCancelledNotice ? Tr::text('exit_cancelled_prefix', $lang, [], $label) : '';
         $bodyKey = $hasTurfs ? 'home_menu_owner' : 'home_menu_guest';
@@ -2166,7 +2166,7 @@ class WhatsAppTurfOnboardingService
         $label = $session->language_label ?: (Tr::LABELS[$lang] ?? 'English');
 
         $playStoreUrl = (string) config('deeplink.play_store_url', 'https://play.google.com/store/apps/details?id=com.infoleena.turf.booking');
-        $appStoreUrl = (string) config('deeplink.app_store_url', 'https://apps.apple.com/app/turfbooking');
+        $appStoreUrl = (string) config('deeplink.app_store_url', 'https://apps.apple.com/in/app/turf-booking/id6788572230');
 
         // Determine selected menu action (supports both interactive IDs and numbered replies!)
         if ($hasTurfs) {

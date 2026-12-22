@@ -43,7 +43,7 @@ return [
 
     'play_store_url' => env('ANDROID_PLAY_STORE_URL', 'https://play.google.com/store/apps/details?id=com.infoleena.turf.booking'),
 
-    'app_store_url' => env('IOS_APP_STORE_URL', 'https://apps.apple.com/app/turfbooking'),
+    'app_store_url' => env('IOS_APP_STORE_URL', 'https://apps.apple.com/in/app/turf-booking/id6788572230'),
 
     // Custom URL scheme fallback (turfbooking://turf/{code})
     'app_scheme' => env('APP_DEEPLINK_SCHEME', 'turfbooking'),

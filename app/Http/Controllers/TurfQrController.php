@@ -44,7 +44,7 @@ class TurfQrController extends Controller
         $separator = str_contains($basePlayUrl, '?') ? '&' : '?';
         $playStoreUrl = "{$basePlayUrl}{$separator}referrer={$referrerParam}";
 
-        $appStoreUrl = config('deeplink.app_store_url', 'https://apps.apple.com/app/turfbooking');
+        $appStoreUrl = config('deeplink.app_store_url', 'https://apps.apple.com/in/app/turf-booking/id6788572230');
         $qrDataUri = TurfQrCodeService::pngDataUri($turf, 420);
 
         return view('turf-qr-landing', [

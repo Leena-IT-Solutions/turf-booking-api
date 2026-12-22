@@ -402,7 +402,7 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $lastLogBody = collect($session->fresh()->messages_log)->last()['body'] ?? '';
         $this->assertStringNotContainsString('cancelled', strtolower($lastLogBody));
         $this->assertStringContainsString('play.google.com/store/apps/details?id=com.infoleena.turf.booking', $lastLogBody);
-        $this->assertStringContainsString('apps.apple.com/app/turfbooking', $lastLogBody);
+        $this->assertStringContainsString('apps.apple.com/in/app/turf-booking/id6788572230', $lastLogBody);
 
         Http::assertSent(fn ($req) => str_contains($req->url(), 'crm.infoleena.com'));
 
