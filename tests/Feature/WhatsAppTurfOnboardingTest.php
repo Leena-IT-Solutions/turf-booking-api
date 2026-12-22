@@ -223,6 +223,125 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->assertNotNull($session->nudge_sent_at);
     }
 
+    public function test_turf_owner_can_update_existing_turf_pricing_photos_payout_availability_and_switch_between_multiple_turfs(): void
+    {
+        Http::fake([
+            'https://graph.facebook.com/v21.0/1235536072981098/messages' => Http::response([
+                'messages' => [['id' => 'wamid.upd123']],
+            ], 200),
+            'https://graph.facebook.com/v21.0/media_new_photo' => Http::response([
+                'url' => 'https://lookaside.fbsbx.com/whatsapp_business/attachments/new_turf.jpg',
+                'mime_type' => 'image/jpeg',
+            ], 200),
+            'https://lookaside.fbsbx.com/*' => Http::response('fake-jpeg-bytes-2', 200),
+            'https://crm.infoleena.com/*' => Http::response(['status' => 'LEAD_INGESTED'], 201),
+        ]);
+
+        $phone = '919833112233';
+
+        // 1. Onboard a Draft turf (skipping photo initially)
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Hi']], 'Vikram Rao');
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]); // English
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Vikram Rao']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Vikram Turf Court 1']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]); // Synthetic
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Andheri West, Mumbai, Maharashtra']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]); // Box Cricket
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1']]); // 6 AM - 11 PM
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '900']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'SKIP']]); // Creates Draft turf
+
+        $session = WhatsappOnboardingSession::where('mobile', '9833112233')->latest('id')->firstOrFail();
+        $turf1 = Turf::findOrFail($session->turf_id);
+        $this->assertSame('Draft', $turf1->status);
+
+        // 2. Owner messages "Update" -> opens Interactive Turf Update Menu
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Update']]);
+        $session->refresh();
+        $this->assertSame('update_menu', $session->step);
+
+        // 3. Update Hourly Pricing (`edit_pricing` -> `1100 / 1500`)
+        $this->sendWaWebhook($phone, [
+            'type' => 'interactive',
+            'interactive' => ['list_reply' => ['id' => 'edit_pricing', 'title' => '1. Hourly Pricing']],
+        ]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1100 / 1500']]);
+
+        $slot = $turf1->fresh()->slots()->first();
+        $this->assertEquals(1100.0, (float) $slot->pivot->mon);
+        $this->assertEquals(1500.0, (float) $slot->pivot->sat);
+
+        // 4. Add Photo via Update Menu -> automatically promotes Draft turf to Pending verification!
+        $this->sendWaWebhook($phone, [
+            'type' => 'interactive',
+            'interactive' => ['button_reply' => ['id' => 'cmd_update', 'title' => '✏️ Update More']],
+        ]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '3']]); // 3 = Turf Photos
+        $this->sendWaWebhook($phone, [
+            'type' => 'image',
+            'image' => ['id' => 'media_new_photo', 'mime_type' => 'image/jpeg'],
+        ]);
+        $this->sendWaWebhook($phone, [
+            'type' => 'interactive',
+            'interactive' => ['button_reply' => ['id' => 'cmd_done', 'title' => '✅ Done']],
+        ]);
+
+        $turf1->refresh();
+        $this->assertCount(1, $turf1->photos);
+        $this->assertSame('Pending', $turf1->status);
+
+        // 5. Update UPI Payout (`7` -> `vikram@okaxis`)
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'UPDATE']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '7']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'vikram@okaxis']]);
+
+        $owner = User::findOrFail($session->user_id);
+        $this->assertSame('upi', $owner->payout_method);
+        $this->assertSame('vikram@okaxis', $owner->upi_id);
+
+        // 6. Pause Online Bookings (`8`)
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'UPDATE']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '8']]);
+        $this->assertFalse((bool) $turf1->fresh()->is_booking_open);
+
+        // 7. Add a Second Turf (`NEW`) — notice it skips re-asking Owner Name and jumps straight to Turf Name!
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'NEW']]);
+        $session2 = WhatsappOnboardingSession::where('mobile', '9833112233')->latest('id')->firstOrFail();
+        $this->assertSame('turf_name', $session2->step);
+
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Vikram Turf Court 2']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '2']]); // Mat
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Thane West, Maharashtra']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'ALL']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '4']]); // 24 Hours
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '1300']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'SKIP']]);
+
+        $this->assertSame(2, $owner->manageableTurfs()->count());
+
+        // 8. Owner with 2 turfs sends "UPDATE" -> gets Multi-Turf Selector (`select_turf`), picks Court 1, and renames it!
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'UPDATE']]);
+        $session2->refresh();
+        $this->assertSame('select_turf', $session2->step);
+
+        $this->sendWaWebhook($phone, [
+            'type' => 'interactive',
+            'interactive' => ['list_reply' => ['id' => 'pick_turf_'.$turf1->id, 'title' => 'Vikram Turf Court 1']],
+        ]);
+        $session2->refresh();
+        $this->assertSame('update_menu', $session2->step);
+        $this->assertSame($turf1->id, $session2->turf_id);
+
+        // Rename Turf & change surface (`6` -> `Vikram Premier Arena` -> `3` Natural)
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '6']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => 'Vikram Premier Arena']]);
+        $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '3']]);
+
+        $turf1->refresh();
+        $this->assertSame('Vikram Premier Arena', $turf1->name);
+        $this->assertSame('Natural', $turf1->type);
+    }
+
     protected function sendWaWebhook(string $from, array $messagePart, string $profileName = 'Turf Partner'): void
     {
         $payload = [

@@ -103,6 +103,12 @@ new #[Layout('layouts.app')] class extends Component
         ];
     }
 
+    public function sendUpdateMenu(int $sessionId, WhatsAppTurfOnboardingService $service): void
+    {
+        $session = WhatsappOnboardingSession::findOrFail($sessionId);
+        $this->inviteFeedback = $service->startUpdateFlow($session->mobile, $session->turf_id);
+    }
+
     public function with(): array
     {
         $query = WhatsappOnboardingSession::with(['user', 'turf'])
@@ -312,6 +318,12 @@ new #[Layout('layouts.app')] class extends Component
                                         class="rounded-lg bg-gray-100 hover:bg-gray-200 px-2.5 py-1.5 text-[11px] font-bold text-gray-700">
                                     💬 View Chat ({{ count($s->messages_log ?? []) }})
                                 </button>
+                                @if($s->turf_id)
+                                    <button type="button" wire:click="sendUpdateMenu({{ $s->id }})"
+                                            class="rounded-lg bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700">
+                                        ✏️ Update Menu
+                                    </button>
+                                @endif
                                 @if($s->status === 'active')
                                     <button type="button" wire:click="resendPrompt({{ $s->id }})"
                                             class="rounded-lg bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700">

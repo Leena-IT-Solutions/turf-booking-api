@@ -46,6 +46,16 @@ class WhatsappOnboardingSession extends Model
         'hours',
         'pricing',
         'photos',
+        'select_turf',
+        'update_menu',
+        'edit_pricing',
+        'edit_hours',
+        'edit_photos',
+        'edit_location',
+        'edit_sports',
+        'edit_name',
+        'edit_surface',
+        'edit_payout',
         'completed',
     ];
 

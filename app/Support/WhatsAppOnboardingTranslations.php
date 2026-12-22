@@ -19,6 +19,26 @@ class WhatsAppOnboardingTranslations
         ['id' => 'lang_kn', 'code' => 'kn', 'title' => '8. ಕನ್ನಡ (Kannada)', 'description' => 'ಕನ್ನಡದಲ್ಲಿ ಮುಂದುವರಿಸಿ'],
     ];
 
+    public static function updateMenuRows(bool $isBookingOpen = true): array
+    {
+        return [
+            ['id' => 'edit_pricing', 'title' => '1. Hourly Pricing', 'description' => 'Update flat or weekday/weekend ₹ rate'],
+            ['id' => 'edit_hours', 'title' => '2. Operating Hours', 'description' => 'Change daily opening & closing hours'],
+            ['id' => 'edit_photos', 'title' => '3. Turf Photos', 'description' => 'Add new photos or replace existing ones'],
+            ['id' => 'edit_location', 'title' => '4. Location / GPS Pin', 'description' => 'Update map pin, address & city'],
+            ['id' => 'edit_sports', 'title' => '5. Sports Offered', 'description' => 'Add or remove sports played at venue'],
+            ['id' => 'edit_details', 'title' => '6. Name & Surface', 'description' => 'Rename turf or change playing surface'],
+            ['id' => 'edit_payout', 'title' => '7. UPI / Bank Payout', 'description' => 'Set UPI ID or Bank Account + IFSC'],
+            [
+                'id' => 'edit_toggle_booking',
+                'title' => $isBookingOpen ? '8. Pause Bookings' : '8. Resume Bookings',
+                'description' => $isBookingOpen ? 'Temporarily close online bookings' : 'Re-open online slot bookings',
+            ],
+            ['id' => 'cmd_new', 'title' => '9. Add New Turf', 'description' => 'Onboard another turf or court'],
+            ['id' => 'cmd_lang', 'title' => '🌐 Change Language', 'description' => 'Switch WhatsApp chat language'],
+        ];
+    }
+
     public const LABELS = [
         'en' => 'English',
         'hi' => 'Hindi (हिन्दी)',
@@ -227,6 +247,14 @@ class WhatsAppOnboardingTranslations
                 'turf_approved' => "🎉 *Great News, {name}!*\n\nYour venue *{turf}* is now *APPROVED & LIVE* on TurfBooking! 🏟️✨\n\n🔗 *Share your Direct Booking & QR Link with players:*\n{qr_url}\n\n📊 *Manage Bookings, Walk-ins & Payouts:*\n{login_url}\n\nEnjoy *0% Commission* during your 30-day Free Trial!",
                 'turf_status_update' => "📢 *Verification Update for {turf}*\n\nHi *{name}*, your turf status has been updated to: *{status}*.\n\nReview details or update your listing here:\n{login_url}",
                 'idle_nudge' => "👋 Hi *{name}*! You're just 1 minute away from completing *{turf}* onboarding on TurfBooking *(0% Commission · 30-Day Free Trial)*.\n\nReply right here on WhatsApp to continue from *{step}*, or complete on web: {onboarding_url}",
+                'select_turf_prompt' => "🏟️ Hi *{name}*! Which turf would you like to *update or manage*?\n\n{turfs_list}\n\n_(Reply with a turf number, or reply *NEW* to onboard another turf.)_",
+                'update_menu_body' => "🏟️ *Manage Turf: {turf}* ({status})\n• 💰 Rate: *{rate_summary}*\n• 📸 Photos: *{photos_count}* · Bookings: *{booking_state}*\n• 🔗 Link: {qr_url}\n\n✏️ *What would you like to update?* (Tap menu below or reply *1–9*):\n1️⃣ Hourly Pricing\n2️⃣ Operating Hours\n3️⃣ Turf Photos\n4️⃣ Location / GPS Pin\n5️⃣ Sports Offered\n6️⃣ Name & Surface\n7️⃣ UPI / Bank Payout\n8️⃣ {toggle_booking_label}\n9️⃣ Add New Turf (*NEW*)",
+                'edit_photos_prompt' => "📸 Send *1 to 5 new Photos* of *{turf}* right here on WhatsApp!\n\n• Reply *CLEAR* first if you want to replace existing photos (*{count}* current).\n• Reply *DONE* once uploaded, or *MENU* to go back.",
+                'edit_photos_cleared' => "🗑️ Old photos cleared! Now send at least *1 fresh Photo* of *{turf}*.",
+                'edit_payout_prompt' => "💳 Update *Payout Account* for *{turf}*:\n\n• *For UPI:* Send your UPI ID (e.g. *rahul@okaxis*)\n• *For Bank:* Send `AccountNo / IFSC / HolderName` (e.g. *123456789012 / HDFC0001234 / Rahul Patil*)\n\n_(Reply *MENU* to cancel)_",
+                'invalid_payout' => "⚠️ Please enter a valid *UPI ID* (e.g. `name@okicici`) OR `AccountNumber / IFSC / HolderName` (11-char IFSC like `HDFC0001234`).",
+                'turf_updated_success' => "✅ *{field}* updated for *{turf}*!{extra_note}\n\nTap below or reply *UPDATE* to edit more details, or *NEW* to add another turf.",
+                'draft_promoted_to_pending' => "\n🎉 All required details & photo are complete — *{turf}* is now *submitted for verification*!",
             ],
 
             'hi' => [
@@ -250,6 +278,14 @@ class WhatsAppOnboardingTranslations
                 'turf_approved' => "🎉 *खुशखबरी {name} जी!*\n\nआपका टर्फ *{turf}* अब *APPROVED और LIVE* हो गया है! 🏟️✨\n\n🔗 *खिलाड़ियों के साथ अपना डायरेक्ट बुकिंग और QR लिंक शेयर करें:*\n{qr_url}\n\n📊 *बुकिंग और पेआउट मैनेज करें:*\n{login_url}",
                 'turf_status_update' => "📢 *{turf} वेरिफिकेशन अपडेट*\n\nनमस्ते *{name}* जी, आपके टर्फ का स्टेटस अब *{status}* है।\nडैशबोर्ड देखें: {login_url}",
                 'idle_nudge' => "👋 नमस्ते *{name}* जी! *{turf}* का रजिस्ट्रेशन पूरा होने में सिर्फ 1 मिनट बाकी है *(0% कमीशन · 30 दिन फ्री ट्रायल)*।\n\nआगे बढ़ने के लिए यहीं WhatsApp पर रिप्लाई करें, या वेब पर पूरा करें: {onboarding_url}",
+                'select_turf_prompt' => "🏟️ नमस्ते *{name}* जी! आप किस टर्फ को *अपडेट (Update)* करना चाहते हैं?\n\n{turfs_list}\n\n_(टर्फ का नंबर भेजें, या नया टर्फ जोड़ने के लिए *NEW* लिखें।)_",
+                'update_menu_body' => "🏟️ *टर्फ अपडेट मेनू: {turf}* ({status})\n• 💰 रेट: *{rate_summary}*\n• 📸 फोटो: *{photos_count}* · बुकिंग: *{booking_state}*\n• 🔗 लिंक: {qr_url}\n\n✏️ *आप क्या अपडेट करना चाहते हैं?* (नीचे मेनू चुनें या *1–9* नंबर भेजें):\n1️⃣ प्रति घंटा रेट (Pricing)\n2️⃣ खुलने का समय (Hours)\n3️⃣ टर्फ फोटो (Photos)\n4️⃣ लोकेशन / GPS पिन\n5️⃣ स्पोर्ट्स (Sports)\n6️⃣ टर्फ का नाम व ग्राउंड टाइप\n7️⃣ UPI / बैंक पेआउट अकाउंट\n8️⃣ {toggle_booking_label}\n9️⃣ नया टर्फ जोड़ें (*NEW*)",
+                'edit_photos_prompt' => "📸 *{turf}* की *1 से 5 नई फोटो* यहाँ WhatsApp पर भेजें!\n\n• पुरानी फोटो (*{count}*) हटाकर नई लगाने के लिए पहले *CLEAR* लिखें।\n• फोटो भेजने के बाद *DONE* लिखें, या वापस जाने के लिए *MENU* लिखें।",
+                'edit_photos_cleared' => "🗑️ पुरानी फोटो हटा दी गईं! अब *{turf}* की कम से कम *1 नई फोटो* भेजें।",
+                'edit_payout_prompt' => "💳 *{turf}* के लिए अपना *पेआउट अकाउंट* भेजें:\n\n• *UPI के लिए:* अपनी UPI ID भेजें (जैसे *rahul@okaxis*)\n• *बैंक के लिए:* `AccountNo / IFSC / Name` भेजें (जैसे *123456789012 / HDFC0001234 / Rahul Patil*)\n\n_(वापस जाने के लिए *MENU* लिखें)_",
+                'invalid_payout' => "⚠️ कृपया सही *UPI ID* (जैसे `name@upi`) या `AccountNumber / IFSC / HolderName` भेजें।",
+                'turf_updated_success' => "✅ *{turf}* का *{field}* सफलतापूर्वक अपडेट हो गया!{extra_note}\n\nऔर बदलाव करने के लिए *UPDATE* लिखें, या नया टर्फ जोड़ने के लिए *NEW* लिखें।",
+                'draft_promoted_to_pending' => "\n🎉 सभी ज़रूरी जानकारी और फोटो पूरी हो गई हैं — *{turf}* अब *वेरिफिकेशन के लिए सबमिट* हो गया है!",
             ],
 
             'mr' => [
@@ -273,6 +309,14 @@ class WhatsAppOnboardingTranslations
                 'turf_approved' => "🎉 *आनंदाची बातमी {name}!*\n\nतुमचा *{turf}* टर्फ आता TurfBooking वर *APPROVED आणि LIVE* झाला आहे! 🏟️✨\n\n🔗 *खेळाडूंसोबत तुमची डायरेक्ट बुकिंग आणि QR लिंक शेअर करा:*\n{qr_url}\n\n📊 *बुकिंग व पेआउट्स व्यवस्थापित करा:*\n{login_url}",
                 'turf_status_update' => "📢 *{turf} व्हेरिफिकेशन अपडेट*\n\nनमस्कार *{name}*, तुमच्या टर्फचे स्टेटस आता *{status}* झाले आहे.\nडॅशबोर्ड पहा: {login_url}",
                 'idle_nudge' => "👋 नमस्कार *{name}*! *{turf}* ची नोंदणी पूर्ण होण्यासाठी फक्त १ मिनिट बाकी आहे *(0% कमिशन · ३० दिवस फ्री ट्रायल)*.\n\nपुढे सुरू ठेवण्यासाठी इथेच WhatsApp वर रिप्लाय द्या, किंवा वेबवर पूर्ण करा: {onboarding_url}",
+                'select_turf_prompt' => "🏟️ नमस्कार *{name}*! तुम्हाला कोणता टर्फ *अपडेट (Update)* करायचा आहे?\n\n{turfs_list}\n\n_(टर्फचा क्रमांक पाठवा, किंवा नवीन टर्फ जोडण्यासाठी *NEW* लिहा.)_",
+                'update_menu_body' => "🏟️ *टर्फ अपडेट मेनू: {turf}* ({status})\n• 💰 दर: *{rate_summary}*\n• 📸 फोटो: *{photos_count}* · बुकिंग: *{booking_state}*\n• 🔗 लिंक: {qr_url}\n\n✏️ *तुम्हाला काय अपडेट करायचे आहे?* (खालील मेनू निवडा किंवा *1–9* क्रमांक पाठवा):\n1️⃣ प्रति तास दर (Pricing)\n2️⃣ टर्फची वेळ (Hours)\n3️⃣ टर्फ फोटो (Photos)\n4️⃣ लोकेशन / GPS पिन\n5️⃣ खेळ (Sports)\n6️⃣ टर्फचे नाव व ग्राउंड प्रकार\n7️⃣ UPI / बँक पेआउट खाते\n8️⃣ {toggle_booking_label}\n9️⃣ नवीन टर्फ जोडा (*NEW*)",
+                'edit_photos_prompt' => "📸 *{turf}* चे *१ ते ५ नवीन फोटो* इथे WhatsApp वर पाठवा!\n\n• जुने फोटो (*{count}*) काढून नवीन टाकण्यासाठी आधी *CLEAR* लिहा.\n• फोटो पाठवल्यावर *DONE* लिहा, किंवा मागे जाण्यासाठी *MENU* लिहा.",
+                'edit_photos_cleared' => "🗑️ जुने फोटो काढले आहेत! आता *{turf}* चा किमान *१ नवीन फोटो* पाठवा.",
+                'edit_payout_prompt' => "💳 *{turf}* साठी तुमचे *पेआउट खाते* पाठवा:\n\n• *UPI साठी:* तुमचा UPI ID पाठवा (उदा. *rahul@okaxis*)\n• *बँकेसाठी:* `AccountNo / IFSC / Name` पाठवा (उदा. *123456789012 / HDFC0001234 / Rahul Patil*)\n\n_(मागे जाण्यासाठी *MENU* लिहा)_",
+                'invalid_payout' => "⚠️ कृपया वैध *UPI ID* (उदा. `name@upi`) किंवा `AccountNumber / IFSC / HolderName` पाठवा.",
+                'turf_updated_success' => "✅ *{turf}* चा *{field}* यशस्वीरित्या अपडेट झाला!{extra_note}\n\nआणखी बदल करण्यासाठी *UPDATE* लिहा, किंवा नवीन टर्फसाठी *NEW* लिहा.",
+                'draft_promoted_to_pending' => "\n🎉 सर्व आवश्यक माहिती व फोटो पूर्ण झाले आहेत — *{turf}* आता *व्हेरिफिकेशनसाठी सबमिट* झाला आहे!",
             ],
 
             'gu' => [
@@ -296,6 +340,14 @@ class WhatsAppOnboardingTranslations
                 'turf_approved' => "🎉 *શુભ સમાચાર {name}!*\n\nતમારું ટર્ફ *{turf}* હવે TurfBooking પર *APPROVED અને LIVE* થઈ ગયું છે! 🏟️✨\n\n🔗 *ખેલાડીઓ સાથે તમારી ડાયરેક્ટ બુકિંગ અને QR લિંક શેર કરો:*\n{qr_url}\n\n📊 *બુકિંગ અને પેઆઉટ મેનેજ કરો:*\n{login_url}",
                 'turf_status_update' => "📢 *{turf} વેરિફિકેશન અપડેટ*\n\nનમસ્તે *{name}*, તમારા ટર્ફનું સ્ટેટસ હવે *{status}* થયું છે.\nડેશબોર્ડ જુઓ: {login_url}",
                 'idle_nudge' => "👋 નમસ્તે *{name}*! *{turf}* નું રજીસ્ટ્રેશન પૂરું કરવામાં માત્ર 1 મિનિટ બાકી છે *(0% કમિશન · 30 દિવસ ફ્રી ટ્રાયલ)*.\n\nઆગળ વધવા અહીં WhatsApp પર રિપ્લાય આપો, અથવા વેબ પર પૂરું કરો: {onboarding_url}",
+                'select_turf_prompt' => "🏟️ નમસ્તે *{name}*! તમારે કયું ટર્ફ *અપડેટ (Update)* કરવું છે?\n\n{turfs_list}\n\n_(ટર્ફનો નંબર મોકલો, અથવા નવું ટર્ફ ઉમેરવા *NEW* લખો.)_",
+                'update_menu_body' => "🏟️ *ટર્ફ અપડેટ મેનુ: {turf}* ({status})\n• 💰 ભાવ: *{rate_summary}*\n• 📸 ફોટા: *{photos_count}* · બુકિંગ: *{booking_state}*\n• 🔗 લિંક: {qr_url}\n\n✏️ *તમારે શું અપડેટ કરવું છે?* (નીચે મેનુ પસંદ કરો અથવા *1–9* નંબર મોકલો):\n1️⃣ પ્રતિ કલાક ભાવ (Pricing)\n2️⃣ ટર્ફનો સમય (Hours)\n3️⃣ ટર્ફ ફોટા (Photos)\n4️⃣ લોકેશન / GPS પિન\n5️⃣ રમતો (Sports)\n6️⃣ નામ અને ગ્રાઉન્ડ પ્રકાર\n7️⃣ UPI / બેંક પેઆઉટ\n8️⃣ {toggle_booking_label}\n9️⃣ નવું ટર્ફ ઉમેરો (*NEW*)",
+                'edit_photos_prompt' => "📸 *{turf}* ના *1 થી 5 નવા ફોટા* અહીં WhatsApp પર મોકલો!\n\n• જૂના ફોટા (*{count}*) હટાવવા પહેલા *CLEAR* લખો.\n• ફોટા મોકલ્યા પછી *DONE* લખો, અથવા પાછા જવા *MENU* લખો.",
+                'edit_photos_cleared' => "🗑️ જૂના ફોટા દૂર કર્યા! હવે *{turf}* નો ઓછામાં ઓછો *1 નવો ફોટો* મોકલો.",
+                'edit_payout_prompt' => "💳 *{turf}* માટે તમારું *પેઆઉટ એકાઉન્ટ* મોકલો:\n\n• *UPI માટે:* UPI ID મોકલો (દા.ત. *rahul@okaxis*)\n• *બેંક માટે:* `AccountNo / IFSC / Name` મોકલો\n\n_(પાછા જવા *MENU* લખો)_",
+                'invalid_payout' => "⚠️ કૃપા કરીને માન્ય *UPI ID* અથવા `AccountNumber / IFSC / HolderName` મોકલો.",
+                'turf_updated_success' => "✅ *{turf}* માટે *{field}* અપડેટ થઈ ગયું!{extra_note}\n\nવધુ ફેરફાર કરવા *UPDATE* લખો, અથવા નવું ટર્ફ ઉમેરવા *NEW* લખો.",
+                'draft_promoted_to_pending' => "\n🎉 બધી વિગતો અને ફોટો પૂર્ણ થઈ ગયા — *{turf}* હવે *વેરિફિકેશન માટે સબમિટ* થઈ ગયું છે!",
             ],
 
             'hinglish' => [
@@ -319,6 +371,14 @@ class WhatsAppOnboardingTranslations
                 'turf_approved' => "🎉 *Good News {name}!*\n\nAapka turf *{turf}* ab TurfBooking par *APPROVED & LIVE* ho gaya hai! 🏟️✨\n\n🔗 *Players ke saath apna Direct Booking & QR Link share karein:*\n{qr_url}\n\n📊 *Bookings aur Payouts manage karein:*\n{login_url}",
                 'turf_status_update' => "📢 *{turf} Verification Update*\n\nHi *{name}*, aapke turf ka status ab *{status}* ho gaya hai.\nDashboard dekhein: {login_url}",
                 'idle_nudge' => "👋 Hi *{name}*! *{turf}* ki onboarding complete hone mein sirf 1 minute baaki hai *(0% Commission · 30-Day Free Trial)*.\n\nContinue karne ke liye yahin WhatsApp par reply karein, ya web par complete karein: {onboarding_url}",
+                'select_turf_prompt' => "🏟️ Hi *{name}*! Aap kis turf ko *update ya manage* karna chahte hain?\n\n{turfs_list}\n\n_(Turf number reply karein, ya naya turf add karne ke liye *NEW* likhein.)_",
+                'update_menu_body' => "🏟️ *Manage Turf: {turf}* ({status})\n• 💰 Rate: *{rate_summary}*\n• 📸 Photos: *{photos_count}* · Bookings: *{booking_state}*\n• 🔗 Link: {qr_url}\n\n✏️ *Kya update karna hai?* (Neeche menu tap karein ya *1–9* bhejein):\n1️⃣ Hourly Pricing\n2️⃣ Operating Hours\n3️⃣ Turf Photos\n4️⃣ Location / GPS Pin\n5️⃣ Sports Offered\n6️⃣ Name & Surface\n7️⃣ UPI / Bank Payout\n8️⃣ {toggle_booking_label}\n9️⃣ Add New Turf (*NEW*)",
+                'edit_photos_prompt' => "📸 *{turf}* ki *1 se 5 nayi Photos* yahin WhatsApp par bhejein!\n\n• Purani photos (*{count}*) replace karne ke liye pehle *CLEAR* likhein.\n• Upload ke baad *DONE* likhein, ya wapas jaane ke liye *MENU* likhein.",
+                'edit_photos_cleared' => "🗑️ Purani photos clear ho gayin! Ab *{turf}* ki kam se kam *1 nayi Photo* bhejein.",
+                'edit_payout_prompt' => "💳 *{turf}* ka *Payout Account* update karein:\n\n• *UPI ke liye:* Apni UPI ID bhejein (e.g. *rahul@okaxis*)\n• *Bank ke liye:* `AccountNo / IFSC / HolderName` bhejein\n\n_(Cancel karne ke liye *MENU* likhein)_",
+                'invalid_payout' => "⚠️ Please valid *UPI ID* (e.g. `name@okicici`) ya `AccountNumber / IFSC / HolderName` bhejein.",
+                'turf_updated_success' => "✅ *{turf}* ka *{field}* update ho gaya!{extra_note}\n\nAur edit karne ke liye *UPDATE* likhein, ya naya turf add karne ke liye *NEW* likhein.",
+                'draft_promoted_to_pending' => "\n🎉 Sabhi required details aur photo complete ho gayi hain — *{turf}* ab *verification ke liye submit* ho gaya hai!",
             ],
         ];
     }

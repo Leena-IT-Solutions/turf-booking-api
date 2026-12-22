@@ -131,6 +131,46 @@ class WhatsAppTurfOnboardingService
     }
 
     /**
+     * Trigger the Interactive Turf Update Menu directly for an existing Turf Owner on WhatsApp.
+     */
+    public function startUpdateFlow(string $rawMobile, ?int $turfId = null): array
+    {
+        $mobile = WhatsAppService::normalizeTenDigit($rawMobile);
+        if (strlen($mobile) < 10) {
+            return ['ok' => false, 'message' => 'Invalid mobile number.'];
+        }
+
+        $owner = $this->findOwnerByMobile($mobile);
+        $latestSession = WhatsappOnboardingSession::where('mobile', $mobile)->latest('id')->first();
+        $turfs = $this->ownerTurfs($owner, $latestSession);
+
+        if ($turfs->isEmpty()) {
+            return $this->startOrInvite($mobile, $owner?->name);
+        }
+
+        $session = $latestSession ?: $this->createFreshSession($mobile, $owner?->name, $owner?->whatsapp_language ?: 'en', Tr::LABELS[$owner?->whatsapp_language ?: 'en'] ?? 'English', true);
+
+        $targetTurf = $turfId ? $turfs->firstWhere('id', $turfId) : ($turfs->count() === 1 ? $turfs->first() : null);
+
+        $session->user_id = $owner?->id ?? $session->user_id;
+        $session->turf_id = $targetTurf?->id ?? $session->turf_id ?? $turfs->first()->id;
+        $session->status = 'active';
+        $session->step = ($turfId || $turfs->count() === 1) ? 'update_menu' : 'select_turf';
+        $session->language_selected = true;
+        $session->save();
+
+        $res = $this->sendPromptForCurrentStep($session);
+
+        return [
+            'ok' => ! empty($res['ok']),
+            'session_id' => $session->id,
+            'message' => ! empty($res['ok'])
+                ? "Sent WhatsApp Turf Update Menu to +91 {$mobile}."
+                : ('Failed to send Update Menu: '.($res['error'] ?? 'Unknown error')),
+        ];
+    }
+
+    /**
      * Process a standard Meta WhatsApp Cloud API webhook payload (`entry[].changes[].value`).
      */
     public function handleWebhookPayload(array $payload, ?string $overrideMediaToken = null, bool $onlyIfActiveOrTrigger = false): int
@@ -229,14 +269,16 @@ class WhatsAppTurfOnboardingService
         $normalizedDigitsText = self::normalizeIndicDigits($rawText);
         $upperCmd = strtoupper(trim($interactiveId !== '' ? $interactiveId : $normalizedDigitsText));
 
-        // Find latest session for this phone
+        // Find latest session & any existing owner/turfs for this phone
         $latestSession = WhatsappOnboardingSession::where('mobile', $mobile)->latest('id')->first();
+        $existingOwner = $this->findOwnerByMobile($mobile);
+        $existingTurfs = $this->ownerTurfs($existingOwner, $latestSession);
 
-        // When forwarded from CRM for a non-Turf-Booking contact, only respond if an onboarding session already exists OR they sent an explicit onboarding trigger
-        if ($onlyIfActiveOrTrigger && (! $latestSession || $latestSession->status !== 'active')) {
+        // When forwarded from CRM for a non-Turf-Booking contact, only respond if an onboarding session/turf already exists OR they sent an explicit trigger
+        if ($onlyIfActiveOrTrigger && (! $latestSession || $latestSession->status !== 'active') && $existingTurfs->isEmpty()) {
             $checkLower = mb_strtolower(trim($interactiveId.' '.$rawText));
             $isTrigger = false;
-            foreach (['turf', 'onboard', 'box cricket', 'start in english', 'हिन्दी में शुरू', 'मराठीत सुरू', 'टर्फ', 'ટર્ફ', 'lang_'] as $kw) {
+            foreach (['turf', 'onboard', 'update', 'edit', 'manage', 'box cricket', 'start in english', 'हिन्दी में शुरू', 'मराठीत सुरू', 'टर्फ', 'ટર્ફ', 'lang_', 'edit_', 'cmd_'] as $kw) {
                 if ($checkLower !== '' && str_contains($checkLower, $kw)) {
                     $isTrigger = true;
                     break;
@@ -247,10 +289,10 @@ class WhatsAppTurfOnboardingService
             }
         }
 
-        // If user already completed onboarding and did NOT ask for NEW / RESTART
+        // If user already completed onboarding (or already owns turf(s) and session is completed) -> route into Update Menu, New Turf, or Language Picker!
         if ($latestSession && $latestSession->status === 'completed') {
-            if (in_array($upperCmd, ['NEW', 'RESTART', 'RESET', 'CMD_NEW'], true)) {
-                $session = $this->createFreshSession($mobile, $profileName ?: $latestSession->profile_name, $latestSession->language, $latestSession->language_label);
+            if (in_array($upperCmd, ['NEW', 'CMD_NEW', 'ADD NEW TURF'], true)) {
+                $session = $this->createFreshSession($mobile, $profileName ?: $latestSession->profile_name, $latestSession->language, $latestSession->language_label, true);
                 $session->appendMessage('in', $rawText ?: '[NEW]', $type);
                 $this->sendPromptForCurrentStep($session);
 
@@ -259,7 +301,7 @@ class WhatsAppTurfOnboardingService
 
             if (in_array($upperCmd, ['LANG', 'LANGUAGE', 'CMD_LANG'], true) || in_array(trim($rawText), ['भाषा', 'ભાષા'], true)) {
                 $latestSession->appendMessage('in', $rawText ?: 'LANG', $type);
-                $latestSession->putData('return_step', 'completed');
+                $latestSession->putData('return_step', $existingTurfs->isNotEmpty() ? 'update_menu' : 'completed');
                 $latestSession->step = 'language';
                 $latestSession->status = 'active';
                 $latestSession->save();
@@ -268,20 +310,48 @@ class WhatsAppTurfOnboardingService
                 return $latestSession;
             }
 
-            $latestSession->appendMessage('in', $rawText ?: "[{$type}]", $type);
-            $turf = $latestSession->turf;
-            $user = $latestSession->user;
-            $reply = Tr::text('already_completed_menu', $latestSession->language, [
-                'name' => $user?->name ?? $latestSession->getData('owner_name', 'Partner'),
-                'turf' => $turf?->name ?? $latestSession->getData('turf_name', 'Your Turf'),
-                'status' => $turf?->status ?? 'Pending',
-                'login_url' => url('/login'),
-                'qr_url' => $turf ? $turf->qrUrl() : url('/'),
-            ], $latestSession->language_label);
-            $this->whatsapp->sendText($mobile, $reply);
-            $latestSession->appendMessage('out', $reply);
+            // Open Interactive Turf Update Flow (or Multi-Turf Selector if 2+ turfs & user asked to switch)
+            if ($existingTurfs->isNotEmpty()) {
+                $latestSession->appendMessage('in', $rawText ?: "[{$type}]", $type);
+                $latestSession->user_id = $existingOwner?->id ?? $latestSession->user_id;
+                $latestSession->status = 'active';
 
-            return $latestSession;
+                if (in_array($upperCmd, ['SWITCH', 'TURFS', 'CMD_SWITCH_TURF'], true) && $existingTurfs->count() > 1) {
+                    $latestSession->step = 'select_turf';
+                    $latestSession->save();
+                    $this->sendPromptForCurrentStep($latestSession);
+
+                    return $latestSession;
+                }
+
+                // Ensure valid turf_id is selected
+                if (! $latestSession->turf_id || ! $existingTurfs->contains('id', $latestSession->turf_id)) {
+                    $latestSession->turf_id = $existingTurfs->first()->id;
+                }
+
+                // If user has multiple turfs and sent a generic greeting ("Hi" / "Update"), let them pick which turf if >1, else show update_menu directly
+                if ($existingTurfs->count() > 1 && in_array($upperCmd, ['HI', 'HELLO', 'UPDATE', 'EDIT', 'MANAGE', 'MENU', 'CMD_UPDATE'], true) && ! str_starts_with(strtolower($interactiveId), 'edit_')) {
+                    $latestSession->step = 'select_turf';
+                    $latestSession->save();
+                    $this->sendPromptForCurrentStep($latestSession);
+
+                    return $latestSession;
+                }
+
+                $latestSession->step = 'update_menu';
+                $latestSession->save();
+
+                // If user directly clicked an `edit_*` item from a previous menu bubble, dispatch it right away!
+                if (str_starts_with(strtolower($interactiveId), 'edit_')) {
+                    $this->handleUpdateMenuStep($latestSession, $interactiveId, $rawText);
+
+                    return $latestSession->fresh();
+                }
+
+                $this->sendPromptForCurrentStep($latestSession);
+
+                return $latestSession;
+            }
         }
 
         $isNewSession = ! $latestSession || $latestSession->status !== 'active';
@@ -295,10 +365,44 @@ class WhatsAppTurfOnboardingService
         };
         $session->appendMessage('in', $inboundSummary, $type);
 
+        // Global command: NEW (force fresh new turf onboarding)
+        if (in_array($upperCmd, ['NEW', 'CMD_NEW'], true) && str_starts_with($session->step, 'edit_') || ($upperCmd === 'CMD_NEW')) {
+            $session->update(['status' => 'abandoned']);
+            $fresh = $this->createFreshSession($mobile, $profileName, $session->language, $session->language_label, true);
+            $this->sendPromptForCurrentStep($fresh);
+
+            return $fresh;
+        }
+
+        // Global command: UPDATE / EDIT / MANAGE / MENU (jumps straight into updating existing turf!)
+        if ($existingTurfs->isNotEmpty() && in_array($upperCmd, ['UPDATE', 'EDIT', 'MANAGE', 'MENU', 'BACK', 'CANCEL', 'CMD_UPDATE', 'अपडेट'], true)) {
+            $session->user_id = $existingOwner?->id ?? $session->user_id;
+            $session->turf_id = ($session->turf_id && $existingTurfs->contains('id', $session->turf_id))
+                ? $session->turf_id
+                : $existingTurfs->first()->id;
+            $session->step = ($existingTurfs->count() > 1 && in_array($upperCmd, ['UPDATE', 'MANAGE'], true) && ! str_starts_with($session->step, 'edit_'))
+                ? 'select_turf'
+                : 'update_menu';
+            $session->language_selected = true;
+            $session->save();
+            $this->sendPromptForCurrentStep($session);
+
+            return $session;
+        }
+
+        // Global command: SWITCH TURF when owner has 2+ turfs
+        if ($existingTurfs->count() > 1 && in_array($upperCmd, ['SWITCH', 'TURFS', 'CMD_SWITCH_TURF'], true)) {
+            $session->step = 'select_turf';
+            $session->save();
+            $this->sendPromptForCurrentStep($session);
+
+            return $session;
+        }
+
         // Global command: RESTART / RESET
         if (in_array($upperCmd, ['RESTART', 'RESET', 'START OVER'], true)) {
             $session->update(['status' => 'abandoned']);
-            $fresh = $this->createFreshSession($mobile, $profileName);
+            $fresh = $this->createFreshSession($mobile, $profileName, 'en', 'English', true);
             $this->promptLanguagePicker($fresh);
 
             return $fresh;
@@ -314,6 +418,26 @@ class WhatsAppTurfOnboardingService
             $this->promptLanguagePicker($session);
 
             return $session;
+        }
+
+        // Brand-new inbound conversation:
+        // If this phone ALREADY owns turf(s) on TurfBooking (e.g. registered on web/app) and didn't ask for NEW, open Update Flow!
+        if ($isNewSession && $existingTurfs->isNotEmpty() && ! in_array($upperCmd, ['NEW', 'CMD_NEW'], true)) {
+            $session->user_id = $existingOwner?->id;
+            $session->turf_id = $existingTurfs->first()->id;
+            $targetUpdateStep = $existingTurfs->count() > 1 ? 'select_turf' : 'update_menu';
+
+            if ($session->language_selected) {
+                $session->step = $targetUpdateStep;
+                $session->save();
+                $this->sendPromptForCurrentStep($session);
+
+                return $session;
+            }
+
+            // Let them pick language first, then return right into $targetUpdateStep!
+            $session->putData('return_step', $targetUpdateStep);
+            $session->save();
         }
 
         // Brand-new inbound conversation (e.g. user sent "Hi" / "Onboard my turf" first):
@@ -338,8 +462,8 @@ class WhatsAppTurfOnboardingService
             return $session;
         }
 
-        // Optional AI multi-field extraction if user wrote a long natural message
-        if ($type === 'text' && mb_strlen($rawText) >= 25 && ! in_array($session->step, ['language', 'photos'], true)) {
+        // Optional AI multi-field extraction if user wrote a long natural message during new onboarding
+        if ($type === 'text' && mb_strlen($rawText) >= 25 && ! in_array($session->step, ['language', 'photos', 'select_turf', 'update_menu'], true) && ! str_starts_with($session->step, 'edit_')) {
             $this->tryPreFillWithAi($session, $rawText);
         }
 
@@ -365,6 +489,16 @@ class WhatsAppTurfOnboardingService
             'hours' => $this->handleHoursStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $normalizedDigitsText),
             'pricing' => $this->handlePricingStep($session, $normalizedDigitsText),
             'photos' => $this->handlePhotosStep($session, $type, $msg, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $overrideMediaToken),
+            'select_turf' => $this->handleSelectTurfStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText),
+            'update_menu' => $this->handleUpdateMenuStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $rawText),
+            'edit_pricing' => $this->handleEditPricingStep($session, $normalizedDigitsText),
+            'edit_hours' => $this->handleEditHoursStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $normalizedDigitsText),
+            'edit_photos' => $this->handleEditPhotosStep($session, $type, $msg, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $overrideMediaToken),
+            'edit_location' => $this->handleEditLocationStep($session, $type, $msg, $rawText),
+            'edit_sports' => $this->handleEditSportsStep($session, $normalizedDigitsText, $rawText),
+            'edit_name' => $this->handleEditNameStep($session, $interactiveId, $rawText),
+            'edit_surface' => $this->handleEditSurfaceStep($session, $interactiveId !== '' ? $interactiveId : $normalizedDigitsText, $rawText),
+            'edit_payout' => $this->handleEditPayoutStep($session, $rawText),
             default => $this->promptLanguagePicker($session),
         };
 
@@ -530,13 +664,32 @@ class WhatsAppTurfOnboardingService
     protected function handleSportsStep(WhatsappOnboardingSession $session, string $normalizedText, string $rawText): void
     {
         $sports = $this->availableSports();
+        $selectedIds = $this->parseSelectedSportIds($sports, $normalizedText, $rawText);
+        if (empty($selectedIds)) {
+            $err = Tr::text('invalid_sports', $session->language, [
+                'sports_list' => $this->formatSportsList($sports),
+            ], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $err);
+            $session->appendMessage('out', $err);
+
+            return;
+        }
+
+        $session->putData('sport_ids', $selectedIds);
+        $session->step = $this->nextIncompleteStep($session, 'hours');
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function parseSelectedSportIds($sports, string $normalizedText, string $rawText): array
+    {
         $selectedIds = [];
         $upper = strtoupper(trim($normalizedText));
 
         if ($upper === 'ALL' || str_contains($rawText, 'सर्व') || str_contains($rawText, 'सभी') || str_contains($rawText, 'બધા')) {
             $selectedIds = $sports->pluck('id')->all();
         } else {
-            // Check numeric indices (1, 2, 3...)
             preg_match_all('/\d+/', $normalizedText, $numMatches);
             foreach (($numMatches[0] ?? []) as $numStr) {
                 $idx = ((int) $numStr) - 1;
@@ -545,7 +698,6 @@ class WhatsAppTurfOnboardingService
                 }
             }
 
-            // Also match sport keywords in English & Indian scripts
             $keywordAliases = [
                 'cricket' => ['cricket', 'box cricket', 'क्रिकेट', 'ક્રિકેટ', 'கிரிக்கெட்', 'క్రికెట్', 'ಕ್ರಿಕೆಟ್'],
                 'football' => ['football', 'soccer', 'futsal', 'फुटबॉल', 'फुटबाल', 'ફૂટબોલ', 'கால்பந்து'],
@@ -575,22 +727,7 @@ class WhatsAppTurfOnboardingService
             }
         }
 
-        $selectedIds = array_values(array_unique(array_map('intval', $selectedIds)));
-        if (empty($selectedIds)) {
-            $err = Tr::text('invalid_sports', $session->language, [
-                'sports_list' => $this->formatSportsList($sports),
-            ], $session->language_label);
-            $this->whatsapp->sendText($session->mobile, $err);
-            $session->appendMessage('out', $err);
-
-            return;
-        }
-
-        $session->putData('sport_ids', $selectedIds);
-        $session->step = $this->nextIncompleteStep($session, 'hours');
-        $session->save();
-
-        $this->sendPromptForCurrentStep($session);
+        return array_values(array_unique(array_map('intval', $selectedIds)));
     }
 
     protected function handleHoursStep(WhatsappOnboardingSession $session, string $token, string $normalizedText): void
@@ -986,7 +1123,8 @@ class WhatsAppTurfOnboardingService
         $cutoff = now()->subMinutes($idleMinutes);
         $sessions = WhatsappOnboardingSession::where('status', 'active')
             ->whereNull('nudge_sent_at')
-            ->where('step', '!=', 'language')
+            ->whereNotIn('step', ['language', 'select_turf', 'update_menu'])
+            ->where('step', 'not like', 'edit_%')
             ->where('last_interaction_at', '<=', $cutoff)
             ->where('last_interaction_at', '>=', now()->subHours(23)) // Stay inside Meta's 24h free reply window
             ->get();
@@ -1120,9 +1258,768 @@ class WhatsAppTurfOnboardingService
 
                 return $res;
 
+            case 'select_turf':
+                return $this->promptSelectTurf($session);
+
+            case 'update_menu':
+                return $this->promptUpdateMenu($session);
+
+            case 'edit_pricing':
+                $body = Tr::text('ask_pricing', $lang, [], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_hours':
+                $turf = $this->resolveEditableTurf($session);
+                $body = Tr::text('ask_hours', $lang, [
+                    'turf' => $turf?->name ?? 'your turf',
+                ], $label);
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'hrs_6_23', 'title' => '1. 6 AM - 11 PM'],
+                    ['id' => 'hrs_6_24', 'title' => '2. 6 AM - 12 AM'],
+                    ['id' => 'hrs_24', 'title' => '4. Open 24 Hours'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_photos':
+                $turf = $this->resolveEditableTurf($session);
+                $body = Tr::text('edit_photos_prompt', $lang, [
+                    'turf' => $turf?->name ?? 'your turf',
+                    'count' => $turf ? $turf->photos()->where('is_active', true)->count() : 0,
+                ], $label);
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'cmd_clear_photos', 'title' => '🗑 Clear Old Photos'],
+                    ['id' => 'cmd_update', 'title' => '↩ Back to Menu'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_location':
+                $turf = $this->resolveEditableTurf($session);
+                $body = Tr::text('ask_location', $lang, [
+                    'turf' => $turf?->name ?? 'your turf',
+                ], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_sports':
+                $turf = $this->resolveEditableTurf($session);
+                $sports = $this->availableSports();
+                $body = Tr::text('ask_sports', $lang, [
+                    'turf' => $turf?->name ?? 'your turf',
+                    'sports_list' => $this->formatSportsList($sports),
+                ], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_name':
+                $turf = $this->resolveEditableTurf($session);
+                $currentName = $turf?->name ?? 'Your Turf';
+                $body = Tr::text('ask_turf_name', $lang, [
+                    'name' => $session->user?->name ?? ($session->getData('owner_name', 'Partner')),
+                ], $label)."\n_(Or tap below to keep *{$currentName}*)_";
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'keep_current_name', 'title' => 'Keep Current Name'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_surface':
+                $turf = $this->resolveEditableTurf($session);
+                $body = Tr::text('ask_surface_type', $lang, [
+                    'turf' => $session->getData('pending_edit_name') ?: ($turf?->name ?? 'your turf'),
+                ], $label);
+                $res = $this->whatsapp->sendInteractiveButtons($mobile, $body, [
+                    ['id' => 'surf_synthetic', 'title' => '1. Synthetic'],
+                    ['id' => 'surf_mat', 'title' => '2. Cricket Mat'],
+                    ['id' => 'surf_natural', 'title' => '3. Natural Grass'],
+                ]);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
+            case 'edit_payout':
+                $turf = $this->resolveEditableTurf($session);
+                $body = Tr::text('edit_payout_prompt', $lang, [
+                    'turf' => $turf?->name ?? 'your turf',
+                ], $label);
+                $res = $this->whatsapp->sendText($mobile, $body);
+                $session->appendMessage('out', $body);
+
+                return $res;
+
             default:
                 return $this->promptLanguagePicker($session);
         }
+    }
+
+    protected function findOwnerByMobile(string $mobile): ?User
+    {
+        return User::whereIn('mobile', [$mobile, '91'.$mobile, '+91'.$mobile])->first();
+    }
+
+    protected function ownerTurfs(?User $owner, ?WhatsappOnboardingSession $session = null)
+    {
+        if ($owner) {
+            return $owner->manageableTurfs()
+                ->with(['location', 'photos', 'sports', 'slots'])
+                ->orderByDesc('id')
+                ->get();
+        }
+
+        if ($session && $session->turf_id) {
+            $t = Turf::with(['location', 'photos', 'sports', 'slots'])->find($session->turf_id);
+
+            return $t ? collect([$t]) : collect();
+        }
+
+        return collect();
+    }
+
+    protected function resolveEditableTurf(WhatsappOnboardingSession $session): ?Turf
+    {
+        if ($session->turf_id) {
+            $t = Turf::with(['location.user', 'photos', 'sports', 'slots', 'turfSetting'])->find($session->turf_id);
+            if ($t) {
+                return $t;
+            }
+        }
+
+        $owner = $session->user ?: $this->findOwnerByMobile($session->mobile);
+        $first = $this->ownerTurfs($owner, $session)->first();
+        if ($first) {
+            $session->turf_id = $first->id;
+            $session->user_id = $owner?->id ?? $session->user_id;
+            $session->save();
+        }
+
+        return $first;
+    }
+
+    protected function summarizeTurfRates(Turf $turf): string
+    {
+        $wiz = is_array($turf->pricing_wizard_data) ? $turf->pricing_wizard_data : [];
+        if (($wiz['sameRateThroughoutWeek'] ?? '') === 'yes' && ! empty($wiz['flatRateAll'])) {
+            return '₹'.number_format((float) $wiz['flatRateAll'], 0).'/hr';
+        }
+        if (! empty($wiz['dayGroups']) && count($wiz['dayGroups']) >= 2) {
+            $wd = $wiz['dayGroups'][0]['flatRate'] ?? null;
+            $we = $wiz['dayGroups'][1]['flatRate'] ?? null;
+            if ($wd && $we) {
+                return '₹'.number_format((float) $wd, 0).' Mon–Fri / ₹'.number_format((float) $we, 0).' Sat–Sun';
+            }
+        }
+
+        $firstSlot = $turf->slots()->wherePivot('is_active', true)->first();
+        if ($firstSlot && $firstSlot->pivot->mon) {
+            $mon = (float) $firstSlot->pivot->mon;
+            $sat = (float) ($firstSlot->pivot->sat ?? $mon);
+
+            return abs($mon - $sat) < 0.01
+                ? '₹'.number_format($mon, 0).'/slot'
+                : '₹'.number_format($mon, 0).' Mon–Fri / ₹'.number_format($sat, 0).' Sat–Sun';
+        }
+
+        return 'Not set';
+    }
+
+    protected function promptSelectTurf(WhatsappOnboardingSession $session): array
+    {
+        $owner = $session->user ?: $this->findOwnerByMobile($session->mobile);
+        $turfs = $this->ownerTurfs($owner, $session)->values();
+
+        if ($turfs->isEmpty()) {
+            $session->step = 'owner_name';
+            $session->save();
+
+            return $this->sendPromptForCurrentStep($session);
+        }
+
+        $lines = [];
+        $rows = [];
+        foreach ($turfs->take(9) as $idx => $t) {
+            $num = $idx + 1;
+            $lines[] = "{$num}. *{$t->name}* ({$t->status})";
+            $rows[] = [
+                'id' => 'pick_turf_'.$t->id,
+                'title' => mb_substr("{$num}. {$t->name}", 0, 24),
+                'description' => "Status: {$t->status} · ".$this->summarizeTurfRates($t),
+            ];
+        }
+        $rows[] = [
+            'id' => 'cmd_new',
+            'title' => '➕ Add New Turf',
+            'description' => 'Onboard another turf or court',
+        ];
+
+        $body = Tr::text('select_turf_prompt', $session->language, [
+            'name' => $owner?->name ?? ($session->getData('owner_name', 'Partner')),
+            'turfs_list' => implode("\n", $lines),
+        ], $session->language_label);
+
+        $res = $this->whatsapp->sendInteractiveList($session->mobile, $body, '🏟️ Select Turf', $rows);
+        $session->appendMessage('out', $body, 'list');
+
+        return $res;
+    }
+
+    protected function promptUpdateMenu(WhatsappOnboardingSession $session): array
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            $session->step = 'owner_name';
+            $session->save();
+
+            return $this->sendPromptForCurrentStep($session);
+        }
+
+        $isOpen = (bool) $turf->is_booking_open;
+        $rows = Tr::updateMenuRows($isOpen);
+
+        $owner = $session->user ?: $this->findOwnerByMobile($session->mobile);
+        if ($this->ownerTurfs($owner, $session)->count() > 1) {
+            // Replace last language item with Switch Turf so all 10 slots fit WhatsApp's 10-row list limit
+            $rows[9] = [
+                'id' => 'cmd_switch_turf',
+                'title' => '🔄 Switch Turf',
+                'description' => 'Choose another turf to edit',
+            ];
+        }
+
+        $body = Tr::text('update_menu_body', $session->language, [
+            'turf' => $turf->name,
+            'status' => $turf->status,
+            'rate_summary' => $this->summarizeTurfRates($turf),
+            'photos_count' => $turf->photos()->where('is_active', true)->count(),
+            'booking_state' => $isOpen ? 'OPEN 🟢' : 'PAUSED ⏸️',
+            'qr_url' => $turf->qrUrl(),
+            'toggle_booking_label' => $isOpen ? 'Pause Online Bookings' : 'Resume Online Bookings',
+        ], $session->language_label);
+
+        $res = $this->whatsapp->sendInteractiveList($session->mobile, $body, '✏️ Update Turf', $rows);
+        $session->appendMessage('out', $body, 'list');
+
+        return $res;
+    }
+
+    protected function handleSelectTurfStep(WhatsappOnboardingSession $session, string $tokenOrText): void
+    {
+        $owner = $session->user ?: $this->findOwnerByMobile($session->mobile);
+        $turfs = $this->ownerTurfs($owner, $session)->values();
+
+        $clean = strtolower(trim($tokenOrText));
+        if (str_starts_with($clean, 'pick_turf_')) {
+            $pickedId = (int) substr($clean, strlen('pick_turf_'));
+            $picked = $turfs->firstWhere('id', $pickedId);
+            if ($picked) {
+                $session->turf_id = $picked->id;
+                $session->step = 'update_menu';
+                $session->save();
+                $this->sendPromptForCurrentStep($session);
+
+                return;
+            }
+        }
+
+        if (preg_match('/^\d+$/', $clean)) {
+            $idx = ((int) $clean) - 1;
+            if (isset($turfs[$idx])) {
+                $session->turf_id = $turfs[$idx]->id;
+                $session->step = 'update_menu';
+                $session->save();
+                $this->sendPromptForCurrentStep($session);
+
+                return;
+            }
+        }
+
+        $this->promptSelectTurf($session);
+    }
+
+    protected function handleUpdateMenuStep(WhatsappOnboardingSession $session, string $tokenOrText, string $rawText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            $this->promptSelectTurf($session);
+
+            return;
+        }
+
+        $clean = mb_strtolower(trim($tokenOrText));
+        $combined = mb_strtolower(trim($tokenOrText.' '.$rawText));
+
+        $targetStep = match (true) {
+            $clean === '1' || $clean === 'edit_pricing' || str_contains($combined, 'pric') || str_contains($combined, 'rate') || str_contains($combined, 'रेट') || str_contains($combined, 'दर') || str_contains($combined, 'ભાવ') => 'edit_pricing',
+            $clean === '2' || $clean === 'edit_hours' || str_contains($combined, 'hour') || str_contains($combined, 'time') || str_contains($combined, 'timing') || str_contains($combined, 'वेळ') || str_contains($combined, 'समय') || str_contains($combined, 'સમય') => 'edit_hours',
+            $clean === '3' || $clean === 'edit_photos' || str_contains($combined, 'photo') || str_contains($combined, 'image') || str_contains($combined, 'फोटो') || str_contains($combined, 'ફોટા') => 'edit_photos',
+            $clean === '4' || $clean === 'edit_location' || str_contains($combined, 'locat') || str_contains($combined, 'address') || str_contains($combined, 'pin') || str_contains($combined, 'लोकेशन') || str_contains($combined, 'पत्ता') => 'edit_location',
+            $clean === '5' || $clean === 'edit_sports' || str_contains($combined, 'sport') || str_contains($combined, 'खेळ') || str_contains($combined, 'स्पोर्ट') => 'edit_sports',
+            $clean === '6' || $clean === 'edit_details' || str_contains($combined, 'name') || str_contains($combined, 'rename') || str_contains($combined, 'surface') || str_contains($combined, 'नाव') || str_contains($combined, 'नाम') => 'edit_name',
+            $clean === '7' || $clean === 'edit_payout' || str_contains($combined, 'upi') || str_contains($combined, 'bank') || str_contains($combined, 'payout') || str_contains($combined, 'बँक') || str_contains($combined, 'बैंक') => 'edit_payout',
+            $clean === '8' || $clean === 'edit_toggle_booking' || str_contains($combined, 'pause') || str_contains($combined, 'resume') => 'toggle_booking_now',
+            $clean === '9' || $clean === 'cmd_new' => 'start_new_turf',
+            $clean === 'cmd_switch_turf' => 'select_turf',
+            default => null,
+        };
+
+        if ($targetStep === 'start_new_turf') {
+            $session->update(['status' => 'completed', 'step' => 'completed']);
+            $fresh = $this->createFreshSession($session->mobile, $session->profile_name, $session->language, $session->language_label, true);
+            $this->sendPromptForCurrentStep($fresh);
+
+            return;
+        }
+
+        if ($targetStep === 'toggle_booking_now') {
+            $newOpenState = ! (bool) $turf->is_booking_open;
+            $turf->update(['is_booking_open' => $newOpenState]);
+            $this->finishTurfFieldUpdate(
+                $session,
+                $turf,
+                $newOpenState ? 'Online Bookings (OPEN 🟢)' : 'Online Bookings (PAUSED ⏸️)'
+            );
+
+            return;
+        }
+
+        if ($targetStep) {
+            if ($targetStep === 'edit_photos') {
+                $session->putData('edit_photos_added', 0);
+            }
+            $session->step = $targetStep;
+            $session->save();
+            $this->sendPromptForCurrentStep($session);
+
+            return;
+        }
+
+        $this->promptUpdateMenu($session);
+    }
+
+    protected function handleEditPricingStep(WhatsappOnboardingSession $session, string $normalizedText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        $cleaned = str_replace(',', '', $normalizedText);
+        if (preg_match('/^\s*₹?\s*(\d{2,5})\s*[,\/\-|\s]+\s*₹?\s*(\d{2,5})\s*$/u', trim($normalizedText), $m)) {
+            $nums = [(float) $m[1], (float) $m[2]];
+        } else {
+            preg_match_all('/\d{2,5}(?:\.\d{1,2})?/', $cleaned, $matches);
+            $nums = array_map('floatval', $matches[0] ?? []);
+        }
+
+        $nums = array_values(array_filter($nums, fn ($n) => $n >= 50 && $n <= 50000));
+        if (empty($nums)) {
+            $err = Tr::text('invalid_pricing', $session->language, [], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $err);
+            $session->appendMessage('out', $err);
+
+            return;
+        }
+
+        $weekdayRate = $nums[0];
+        $weekendRate = $nums[1] ?? $nums[0];
+
+        if ($turf->slots()->wherePivot('is_active', true)->count() === 0) {
+            $slots = $this->resolveSlotsForWindow('06:00', '23:00');
+            $pivot = [];
+            foreach ($slots as $s) {
+                $pivot[$s->id] = ['is_active' => true];
+            }
+            $turf->slots()->sync($pivot);
+        }
+
+        $this->applyWeekdayWeekendPricing($turf, $weekdayRate, $weekendRate);
+
+        $summary = abs($weekdayRate - $weekendRate) < 0.01
+            ? "Hourly Pricing (₹{$weekdayRate}/hr)"
+            : "Hourly Pricing (₹{$weekdayRate} Mon–Fri / ₹{$weekendRate} Sat–Sun)";
+
+        $this->finishTurfFieldUpdate($session, $turf->fresh(), $summary);
+    }
+
+    protected function handleEditHoursStep(WhatsappOnboardingSession $session, string $token, string $normalizedText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        $clean = strtolower(trim($token));
+        [$from, $to] = match (true) {
+            $clean === '1' || $clean === 'hrs_6_23' => ['06:00', '23:00'],
+            $clean === '2' || $clean === 'hrs_6_24' => ['06:00', '23:59'],
+            $clean === '3' || $clean === 'hrs_5_24' => ['05:00', '23:59'],
+            $clean === '4' || $clean === 'hrs_24' || str_contains($clean, '24') => ['00:00', '23:59'],
+            default => $this->parseCustomHours($normalizedText) ?? ['06:00', '23:00'],
+        };
+
+        // Read existing rates before syncing new slot window so prices carry over seamlessly
+        $existingSlot = $turf->slots()->wherePivot('is_active', true)->first();
+        $weekdayRate = (float) ($existingSlot?->pivot?->mon ?: 1000);
+        $weekendRate = (float) ($existingSlot?->pivot?->sat ?: $weekdayRate);
+
+        $matchingSlots = $this->resolveSlotsForWindow($from, $to);
+        $slotPivot = [];
+        foreach ($matchingSlots as $slot) {
+            $slotPivot[$slot->id] = ['is_active' => true];
+        }
+        $turf->slots()->sync($slotPivot);
+
+        $this->applyWeekdayWeekendPricing($turf, $weekdayRate, $weekendRate);
+
+        $this->finishTurfFieldUpdate($session, $turf->fresh(), "Operating Hours ({$from} – {$to})");
+    }
+
+    protected function handleEditPhotosStep(
+        WhatsappOnboardingSession $session,
+        string $type,
+        array $msg,
+        string $tokenOrText,
+        ?string $overrideMediaToken = null
+    ): void {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        $upper = strtoupper(trim($tokenOrText));
+
+        if (in_array($upper, ['CLEAR', 'CMD_CLEAR_PHOTOS'], true)) {
+            foreach ($turf->photos()->get() as $oldPhoto) {
+                $oldPhoto->delete();
+            }
+            $ack = Tr::text('edit_photos_cleared', $session->language, ['turf' => $turf->name], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $ack);
+            $session->appendMessage('out', $ack);
+
+            return;
+        }
+
+        if ($type === 'image') {
+            $savedPath = null;
+            if (! empty($msg['photo_path'])) {
+                $savedPath = (string) $msg['photo_path'];
+            } elseif (! empty($msg['image']['id'])) {
+                $savedPath = $this->whatsapp->downloadMedia((string) $msg['image']['id'], $overrideMediaToken);
+            }
+
+            if ($savedPath) {
+                $maxSort = (int) $turf->photos()->max('sort_order');
+                TurfPhoto::create([
+                    'turf_id' => $turf->id,
+                    'photo' => $savedPath,
+                    'is_active' => true,
+                    'sort_order' => $maxSort + 1,
+                ]);
+
+                $addedCount = ((int) $session->getData('edit_photos_added', 0)) + 1;
+                $session->putData('edit_photos_added', $addedCount);
+                $session->save();
+
+                $totalPhotos = $turf->photos()->where('is_active', true)->count();
+                $ack = Tr::text('photo_received', $session->language, [
+                    'count' => $totalPhotos,
+                    'turf' => $turf->name,
+                ], $session->language_label);
+
+                $this->whatsapp->sendInteractiveButtons($session->mobile, $ack, [
+                    ['id' => 'cmd_done', 'title' => '✅ Done'],
+                ]);
+                $session->appendMessage('out', $ack);
+
+                return;
+            }
+        }
+
+        if (in_array($upper, ['CMD_DONE', 'DONE', 'SUBMIT', 'FINISH', 'OK', 'हो', 'पूर्ण', 'सबमिट', 'ડન'], true)) {
+            $this->finishTurfFieldUpdate($session, $turf->fresh(), 'Turf Photos');
+
+            return;
+        }
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleEditLocationStep(WhatsappOnboardingSession $session, string $type, array $msg, string $rawText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        if ($type === 'location' && isset($msg['location']['latitude'], $msg['location']['longitude'])) {
+            $lat = (float) $msg['location']['latitude'];
+            $lng = (float) $msg['location']['longitude'];
+            $locText = trim(((string) ($msg['location']['name'] ?? '')).' '.((string) ($msg['location']['address'] ?? '')));
+            $resolved = array_merge($this->resolveLocationFromCoordinates($lat, $lng, $locText), [
+                'latitude' => $lat,
+                'longitude' => $lng,
+            ]);
+        } else {
+            $text = trim($rawText);
+            if (mb_strlen($text) < 5) {
+                $err = Tr::text('invalid_location', $session->language, [], $session->language_label);
+                $this->whatsapp->sendText($session->mobile, $err);
+                $session->appendMessage('out', $err);
+
+                return;
+            }
+            $resolved = $this->resolveLocationFromText($text);
+        }
+
+        if ($turf->location) {
+            $turf->location->update([
+                'name' => $resolved['city'] !== '' ? "{$turf->name} ({$resolved['city']})" : $turf->name,
+                'address' => $resolved['address'],
+                'latitude' => $resolved['latitude'],
+                'longitude' => $resolved['longitude'],
+            ]);
+        }
+
+        $setting = TurfSetting::firstOrCreate(
+            ['turf_id' => $turf->id],
+            ['country' => 'India', 'is_gst_billing_active' => false, 'gst_pricing_type' => 'included', 'gst_percentage' => 18.00]
+        );
+        $settingUpdates = [
+            'address' => $resolved['address'],
+            'city' => $resolved['city'],
+        ];
+        if (empty($setting->gst_number) && IndianStates::isValid($resolved['state_code'])) {
+            $settingUpdates['state'] = $resolved['state'];
+            $settingUpdates['state_code'] = $resolved['state_code'];
+        }
+        $setting->update($settingUpdates);
+
+        $this->finishTurfFieldUpdate($session, $turf->fresh(), "Location ({$resolved['city']})");
+    }
+
+    protected function handleEditSportsStep(WhatsappOnboardingSession $session, string $normalizedText, string $rawText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        $sports = $this->availableSports();
+        $selectedIds = $this->parseSelectedSportIds($sports, $normalizedText, $rawText);
+
+        if (empty($selectedIds)) {
+            $err = Tr::text('invalid_sports', $session->language, [
+                'sports_list' => $this->formatSportsList($sports),
+            ], $session->language_label);
+            $this->whatsapp->sendText($session->mobile, $err);
+            $session->appendMessage('out', $err);
+
+            return;
+        }
+
+        $turf->sports()->sync($selectedIds);
+        $names = Sport::whereIn('id', $selectedIds)->pluck('name')->implode(', ');
+
+        $this->finishTurfFieldUpdate($session, $turf->fresh(), "Sports ({$names})");
+    }
+
+    protected function handleEditNameStep(WhatsappOnboardingSession $session, string $interactiveId, string $rawText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        if ($interactiveId === 'keep_current_name' || strtoupper(trim($rawText)) === 'KEEP') {
+            $newName = $turf->name;
+        } else {
+            $newName = trim(preg_replace('/\s+/', ' ', $rawText));
+            if (mb_strlen($newName) < 2) {
+                $this->sendPromptForCurrentStep($session);
+
+                return;
+            }
+        }
+
+        $session->putData('pending_edit_name', $newName);
+        $session->step = 'edit_surface';
+        $session->save();
+
+        $this->sendPromptForCurrentStep($session);
+    }
+
+    protected function handleEditSurfaceStep(WhatsappOnboardingSession $session, string $token, string $rawText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        if (! $turf) {
+            return;
+        }
+
+        $check = strtolower(trim($token.' '.$rawText));
+        $surface = match (true) {
+            str_contains($check, 'surf_synthetic') || trim($token) === '1' || str_contains($check, 'synthetic') || str_contains($check, 'सिंथेटिक') || str_contains($check, 'સિન્થેટિક') => 'Synthetic',
+            str_contains($check, 'surf_mat') || trim($token) === '2' || str_contains($check, 'mat') || str_contains($check, 'मॅट') || str_contains($check, 'मैट') || str_contains($check, 'મેટ') => 'Mat',
+            str_contains($check, 'surf_natural') || trim($token) === '3' || str_contains($check, 'natural') || str_contains($check, 'grass') || str_contains($check, 'घास') || str_contains($check, 'गवत') || str_contains($check, 'ઘાસ') => 'Natural',
+            str_contains($check, 'surf_indoor') || trim($token) === '4' || str_contains($check, 'indoor') || str_contains($check, 'इनडोर') || str_contains($check, 'इनडोअर') || str_contains($check, 'ઇન્ડોર') => 'Indoor',
+            default => $turf->type ?: 'Synthetic',
+        };
+
+        $newName = trim((string) ($session->getData('pending_edit_name') ?: $turf->name));
+        $session->putData('pending_edit_name', null);
+
+        $turf->update([
+            'name' => $newName,
+            'type' => $surface,
+        ]);
+        $turf->turfSetting?->update(['company_name' => $newName]);
+
+        $this->finishTurfFieldUpdate($session, $turf->fresh(), "Turf Details ({$newName} · {$surface})");
+    }
+
+    protected function handleEditPayoutStep(WhatsappOnboardingSession $session, string $rawText): void
+    {
+        $turf = $this->resolveEditableTurf($session);
+        $owner = $turf?->owner() ?? $session->user ?? $this->findOwnerByMobile($session->mobile);
+        if (! $turf || ! $owner) {
+            return;
+        }
+
+        $trimmed = trim($rawText);
+
+        // Case 1: UPI ID (e.g. rahul@okaxis)
+        if (preg_match('/^([a-zA-Z0-9.\-_]{2,120}@[a-zA-Z0-9]{2,64})$/', $trimmed, $m)) {
+            $upi = strtolower($m[1]);
+            $owner->update([
+                'payout_method' => 'upi',
+                'upi_id' => $upi,
+                'razorpay_fund_account_id' => null,
+            ]);
+
+            $this->finishTurfFieldUpdate($session, $turf, "UPI Payout ({$upi})");
+
+            return;
+        }
+
+        // Case 2: Bank Account / IFSC / Optional Account Holder Name
+        $parts = array_values(array_filter(array_map('trim', preg_split('/[\/,|]+/', $trimmed))));
+        if (count($parts) >= 2) {
+            $accNo = preg_replace('/\s+/', '', $parts[0]);
+            $ifsc = strtoupper(preg_replace('/\s+/', '', $parts[1]));
+            $holder = $parts[2] ?? $owner->name;
+
+            if (preg_match('/^\d{8,20}$/', $accNo) && preg_match('/^[A-Z]{4}0[A-Z0-9]{6}$/', $ifsc)) {
+                $owner->update([
+                    'payout_method' => 'bank',
+                    'bank_account_number' => $accNo,
+                    'bank_ifsc' => $ifsc,
+                    'bank_account_name' => $holder,
+                    'razorpay_fund_account_id' => null,
+                ]);
+
+                $maskedAcc = '••••'.substr($accNo, -4);
+                $this->finishTurfFieldUpdate($session, $turf, "Bank Payout ({$maskedAcc} · {$ifsc})");
+
+                return;
+            }
+        }
+
+        $err = Tr::text('invalid_payout', $session->language, [], $session->language_label);
+        $this->whatsapp->sendText($session->mobile, $err);
+        $session->appendMessage('out', $err);
+    }
+
+    protected function applyWeekdayWeekendPricing(Turf $turf, float $weekdayRate, float $weekendRate): void
+    {
+        if (abs($weekdayRate - $weekendRate) < 0.01) {
+            TurfPricingService::applyPricingToTurf(
+                $turf,
+                'yes',
+                'yes',
+                $weekdayRate,
+                [['from' => '00:00', 'to' => '23:59', 'rate' => $weekdayRate]],
+                []
+            );
+        } else {
+            TurfPricingService::applyPricingToTurf(
+                $turf,
+                'no',
+                'yes',
+                '',
+                [],
+                [
+                    [
+                        'days' => ['mon', 'tue', 'wed', 'thu', 'fri'],
+                        'sameRateThroughoutDay' => 'yes',
+                        'flatRate' => $weekdayRate,
+                        'timeRanges' => [['from' => '00:00', 'to' => '23:59', 'rate' => $weekdayRate]],
+                    ],
+                    [
+                        'days' => ['sat', 'sun'],
+                        'sameRateThroughoutDay' => 'yes',
+                        'flatRate' => $weekendRate,
+                        'timeRanges' => [['from' => '00:00', 'to' => '23:59', 'rate' => $weekendRate]],
+                    ],
+                ]
+            );
+        }
+    }
+
+    protected function finishTurfFieldUpdate(WhatsappOnboardingSession $session, Turf $turf, string $fieldLabel): void
+    {
+        $extraNote = '';
+
+        // Auto-promote Draft turf to Pending verification if all required 12-step checks (e.g. Photos) are now satisfied!
+        if ($turf->status === 'Draft') {
+            $owner = $turf->owner() ?? $session->user ?? $this->findOwnerByMobile($session->mobile);
+            $progress = TurfOnboardingProgress::evaluate($turf, $turf->location, $owner);
+            if (! empty($progress['required_completed'])) {
+                $turf->update([
+                    'status' => 'Pending',
+                    'submitted_at' => $turf->submitted_at ?? now(),
+                ]);
+                $extraNote = Tr::text('draft_promoted_to_pending', $session->language, ['turf' => $turf->name], $session->language_label);
+
+                try {
+                    $admins = User::whereHas('roles', fn ($q) => $q->whereIn('name', ['saas-admin', 'marketing']))->get();
+                    if ($admins->isNotEmpty()) {
+                        Notification::send($admins, new TurfSubmittedForVerification($turf));
+                    }
+                } catch (\Throwable) {
+                }
+            }
+        }
+
+        $session->update([
+            'turf_id' => $turf->id,
+            'step' => 'completed',
+            'status' => 'completed',
+            'completed_at' => $session->completed_at ?? now(),
+            'last_interaction_at' => now(),
+        ]);
+
+        $msg = Tr::text('turf_updated_success', $session->language, [
+            'field' => $fieldLabel,
+            'turf' => $turf->name,
+            'extra_note' => $extraNote,
+        ], $session->language_label);
+
+        $buttons = [
+            ['id' => 'cmd_update', 'title' => '✏️ Update More'],
+            ['id' => 'cmd_new', 'title' => '➕ Add New Turf'],
+        ];
+
+        $this->whatsapp->sendInteractiveButtons($session->mobile, $msg, $buttons);
+        $session->appendMessage('out', $msg);
     }
 
     protected function findOrCreateActiveSession(string $mobile, ?string $profileName = null): WhatsappOnboardingSession
@@ -1151,17 +2048,26 @@ class WhatsAppTurfOnboardingService
         string $mobile,
         ?string $profileName = null,
         string $lang = 'en',
-        string $langLabel = 'English'
+        string $langLabel = 'English',
+        bool $forceNewOnboarding = false
     ): WhatsappOnboardingSession {
         $data = [];
         if ($profileName && $this->isCleanPersonName($profileName)) {
             $data['suggested_name'] = trim($profileName);
         }
 
-        $existingUser = User::where('mobile', $mobile)->first();
+        $existingUser = $this->findOwnerByMobile($mobile);
         if ($existingUser && $existingUser->whatsapp_language) {
             $lang = $existingUser->whatsapp_language;
             $langLabel = Tr::LABELS[$lang] ?? ucfirst($lang);
+        }
+
+        $langSelected = $lang !== 'en' || ($existingUser && $existingUser->whatsapp_language === 'en') || $forceNewOnboarding;
+        $initialStep = $langSelected ? 'owner_name' : 'language';
+
+        if ($forceNewOnboarding && $existingUser && ! empty($existingUser->name)) {
+            $data['owner_name'] = $existingUser->name;
+            $initialStep = $langSelected ? 'turf_name' : 'language';
         }
 
         return WhatsappOnboardingSession::create([
@@ -1170,8 +2076,8 @@ class WhatsAppTurfOnboardingService
             'user_id' => $existingUser?->id,
             'language' => $lang,
             'language_label' => $langLabel,
-            'language_selected' => $lang !== 'en' || ($existingUser && $existingUser->whatsapp_language === 'en'),
-            'step' => ($existingUser && $existingUser->whatsapp_language) ? 'owner_name' : 'language',
+            'language_selected' => $langSelected,
+            'step' => $initialStep,
             'status' => 'active',
             'collected_data' => $data,
             'messages_log' => [],
