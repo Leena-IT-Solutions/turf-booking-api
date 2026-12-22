@@ -179,7 +179,7 @@ class WhatsAppService
             $phoneRes = Http::withToken($this->token)
                 ->timeout(10)
                 ->get("https://graph.facebook.com/v21.0/{$this->phoneNumberId}", [
-                    'fields' => 'id,display_phone_number,verified_name,quality_rating,code_verification_status',
+                    'fields' => 'id,display_phone_number,verified_name,quality_rating,code_verification_status,webhook_configuration',
                 ]);
 
             if (! $phoneRes->successful()) {
@@ -195,15 +195,44 @@ class WhatsAppService
             $displayPhone = (string) $phoneRes->json('display_phone_number', $this->phoneNumberId);
             $verifiedName = (string) $phoneRes->json('verified_name', 'WhatsApp Business');
             $quality = (string) $phoneRes->json('quality_rating', 'UNKNOWN');
+            $webhookConfig = (array) $phoneRes->json('webhook_configuration', []);
 
             $wabaId = $this->resolveWabaId();
             $templateStatus = null;
             $allTemplatesSummary = [];
             $targetFound = false;
             $subscribedWabaApps = [];
+            $webhookBindNote = null;
 
             if ($wabaId !== '') {
-                // Check (and auto-enable if empty) WABA -> App webhook subscription
+                // If Meta shows NO active webhook URL on this phone/WABA yet, automatically bind override_callback_uri on the WABA!
+                $activeWaUrl = (string) ($webhookConfig['phone_number'] ?? $webhookConfig['waba'] ?? $webhookConfig['application'] ?? '');
+                $expectedCallbackUrl = url('/api/whatsapp/webhook');
+
+                if ($activeWaUrl === '' && ! app()->runningUnitTests()) {
+                    $verifyTok = trim((string) (SaasSetting::first()?->whatsapp_verify_token ?: 'crm_meta_verify_2026'));
+                    $bindRes = Http::withToken($this->token)
+                        ->timeout(12)
+                        ->post("https://graph.facebook.com/v21.0/{$wabaId}/subscribed_apps", [
+                            'override_callback_uri' => $expectedCallbackUrl,
+                            'verify_token' => $verifyTok,
+                        ]);
+
+                    if ($bindRes->successful() && $bindRes->json('success')) {
+                        $webhookBindNote = "Auto-bound WABA Webhook to {$expectedCallbackUrl}";
+                        // Re-fetch webhook_configuration to confirm
+                        $recheck = Http::withToken($this->token)
+                            ->timeout(8)
+                            ->get("https://graph.facebook.com/v21.0/{$this->phoneNumberId}", ['fields' => 'webhook_configuration']);
+                        if ($recheck->successful()) {
+                            $webhookConfig = (array) $recheck->json('webhook_configuration', []);
+                        }
+                    } else {
+                        $webhookBindNote = 'Auto-bind response: '.($bindRes->json('error.message') ?: $bindRes->body());
+                    }
+                }
+
+                // Check subscribed_apps on WABA
                 $subRes = Http::withToken($this->token)
                     ->timeout(8)
                     ->get("https://graph.facebook.com/v21.0/{$wabaId}/subscribed_apps");
@@ -217,7 +246,8 @@ class WhatsAppService
                     }
                     foreach ($subData as $appRow) {
                         $bInfo = $appRow['whatsapp_business_api_data'] ?? $appRow;
-                        $subscribedWabaApps[] = ($bInfo['name'] ?? 'App').' ('.($bInfo['id'] ?? '').')';
+                        $overrideUri = $appRow['override_callback_uri'] ?? null;
+                        $subscribedWabaApps[] = ($bInfo['name'] ?? 'App').' ('.($bInfo['id'] ?? '').')'.($overrideUri ? " → {$overrideUri}" : '');
                     }
                 }
 
@@ -257,6 +287,8 @@ class WhatsAppService
             }
 
             $lastInbound = \Illuminate\Support\Facades\Cache::get('whatsapp_last_inbound_webhook_at');
+            $lastHit = \Illuminate\Support\Facades\Cache::get('whatsapp_last_webhook_hit_at');
+            $activeCallback = (string) ($webhookConfig['phone_number'] ?? $webhookConfig['waba'] ?? $webhookConfig['application'] ?? 'NONE CONFIGURED ON META');
 
             return [
                 'ok' => true,
@@ -265,16 +297,22 @@ class WhatsAppService
                 'display_phone' => $displayPhone,
                 'verified_name' => $verifiedName,
                 'quality_rating' => $quality,
+                'webhook_configuration' => $webhookConfig,
+                'active_callback_url' => $activeCallback,
+                'webhook_bind_note' => $webhookBindNote,
                 'subscribed_apps' => $subscribedWabaApps,
                 'last_inbound_at' => $lastInbound,
+                'last_webhook_hit_at' => $lastHit,
                 'onboarding_template' => $this->onboardingTemplateName ?: null,
                 'target_template_found' => $targetFound,
                 'template_status' => $templateStatus,
                 'all_templates' => $allTemplatesSummary,
                 'message' => "Sender: {$verifiedName} ({$displayPhone})"
                     .($wabaId ? " · WABA: {$wabaId}" : '')
-                    .(! empty($subscribedWabaApps) ? ' · Webhook App: '.implode(', ', $subscribedWabaApps) : ' · ⚠ No Webhook App subscribed on WABA!')
-                    .' · Last Inbound Reply Seen: '.($lastInbound ?: 'NONE YET (Check Meta App → Webhooks → WhatsApp Business Account → messages = Subscribed)')
+                    ." · Meta Active Webhook URL: {$activeCallback}"
+                    .($webhookBindNote ? " ({$webhookBindNote})" : '')
+                    .' · Last Webhook Hit: '.($lastHit ?: 'NONE')
+                    .' · Last Inbound Message: '.($lastInbound ?: 'NONE YET')
                     .($templateStatus ? " · {$templateStatus}" : ''),
             ];
         } catch (\Throwable $e) {

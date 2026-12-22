@@ -31,6 +31,7 @@ class WhatsAppWebhookController extends Controller
             $challenge = $request->query('hub_challenge') ?? $request->query('hub.challenge');
 
             if ($mode === 'subscribe' && in_array($token, $validTokens, true)) {
+                \Illuminate\Support\Facades\Cache::forever('whatsapp_last_webhook_verified_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
                 Log::info('WhatsApp Webhook verified successfully.');
 
                 return response((string) $challenge, 200)->header('Content-Type', 'text/plain');
@@ -43,7 +44,13 @@ class WhatsAppWebhookController extends Controller
 
         if ($request->isMethod('post')) {
             $data = $request->all();
+            \Illuminate\Support\Facades\Cache::forever('whatsapp_last_webhook_hit_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
             Log::info('WhatsApp Webhook Event Received:', $data);
+
+            // Also support Meta Dashboard "Test" button payload ({ field: 'messages', value: { messages: [...] } })
+            if (($data['field'] ?? '') === 'messages' && isset($data['value']) && empty($data['entry'])) {
+                $data = ['entry' => [['changes' => [$data]]]];
+            }
 
             $processed = app(WhatsAppTurfOnboardingService::class)->handleWebhookPayload($data);
 
