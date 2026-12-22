@@ -282,7 +282,7 @@ class WhatsAppOnboardingTranslations
                 'onboarding_exited_guest' => "🛑 *Turf onboarding cancelled — no worries!*\n\n🏠 *TurfBooking Main Menu* — how can we help you today? (Tap menu below or reply *1–5*):\n1️⃣ Book a Turf to Play\n2️⃣ List / Onboard My Turf *(0% Commission · 30-Day Free Trial)*\n3️⃣ Partner Pricing & Benefits\n4️⃣ Request Demo Call / Support\n5️⃣ Change Language",
                 'menu_book_turf_reply' => "🏏 *Book a Sports Turf or Box Cricket Near You!*\n\n• 🌐 Browse & Book Online: {web_url}\n• 📱 Download Player App: {app_url}\n\n_(Reply *MENU* anytime to return to Main Menu.)_",
                 'menu_partner_info_reply' => "🏟️ *Why List Your Turf on TurfBooking?*\n\n✅ *0% Commission* for your first 30-Day Free Trial\n✅ Instant *QR Code Standee* for zero-hassle player bookings\n✅ Manage *Online + Walk-in Slots* in one live calendar\n✅ Direct *UPI & Bank Payouts* + automated GST invoices\n\n🔗 Learn more: {partner_url}\nReply *ONBOARD* (or *2*) whenever you're ready to list your turf!",
-                'menu_support_reply' => "📞 *TurfBooking Partner & Player Support*\n\nWe've noted your request and our team will reach out shortly!\n• Call / WhatsApp Support: *+91 9769409405*\n• Contact Form: {contact_url}\n\n_(Reply *MENU* anytime for Main Menu.)_",
+                'menu_support_reply' => "📞 *TurfBooking Partner & Player Support*\n\nWe've noted your request and our team will reach out shortly!\n\n📱 *Support Contact Numbers:*\n• *+91 90961 89183*\n• *+91 91561 89183*\n• *+91 93071 89183*\n\n🌐 Contact Form: {contact_url}\n\n_(Reply *MENU* anytime for Main Menu.)_",
                 'menu_my_turfs_reply' => "🏟️ *Your Turf(s) on TurfBooking:*\n\n{turfs_summary}\n\n🔐 Partner Dashboard: {login_url}\n\nReply *UPDATE* to edit any turf, or *MENU* for Main Menu.",
             ],
 
@@ -320,7 +320,7 @@ class WhatsAppOnboardingTranslations
                 'onboarding_exited_guest' => "🛑 *टर्फ ऑनबोर्डिंग रद्द कर दी गई है।*\n\n🏠 *TurfBooking मेन मेनू* — आज हम आपकी क्या मदद कर सकते हैं? (*1–5* चुनें):\n1️⃣ खेलने के लिए टर्फ बुक करें\n2️⃣ अपना टर्फ रजिस्टर करें *(0% कमीशन · 30 दिन फ्री ट्रायल)*\n3️⃣ पार्टनर फायदे और जानकारी\n4️⃣ डेमो कॉल / सपोर्ट\n5️⃣ भाषा बदलें",
                 'menu_book_turf_reply' => "🏏 *अपने पास स्पोर्ट्स टर्फ या बॉक्स क्रिकेट बुक करें!*\n\n• 🌐 ऑनलाइन बुक करें: {web_url}\n• 📱 ऐप डाउनलोड करें: {app_url}\n\n_(मेन मेनू के लिए कभी भी *MENU* लिखें।)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking पर अपना टर्फ क्यों जोड़ें?*\n\n✅ पहले 30 दिन *0% कमीशन फ्री ट्रायल*\n✅ खिलाड़ियों के लिए तुरंत *QR कोड बुकिंग लिंक*\n✅ *ऑनलाइन + वॉक-इन बुकिंग* एक ही कैलेंडर में\n✅ सीधे *UPI और बैंक पेआउट*\n\n🔗 अधिक जानकारी: {partner_url}\nशुरू करने के लिए कभी भी *2* या *ONBOARD* लिखें!",
-                'menu_support_reply' => "📞 *TurfBooking सपोर्ट टीम*\n\nआपका अनुरोध नोट कर लिया गया है!\n• कॉल / WhatsApp: *+91 9769409405*\n• वेबसाइट: {contact_url}\n\n_(मेन मेनू के लिए *MENU* लिखें।)_",
+                'menu_support_reply' => "📞 *TurfBooking सपोर्ट टीम*\n\nआपका अनुरोध नोट कर लिया गया है!\n\n📱 *सपोर्ट संपर्क नंबर:*\n• *+91 90961 89183*\n• *+91 91561 89183*\n• *+91 93071 89183*\n\n🌐 वेबसाइट: {contact_url}\n\n_(मेन मेनू के लिए *MENU* लिखें।)_",
                 'menu_my_turfs_reply' => "🏟️ *आपके रजिस्टर्ड टर्फ:*\n\n{turfs_summary}\n\n🔐 पार्टनर डैशबोर्ड: {login_url}\n\nबदलाव के लिए *UPDATE* लिखें, या मेन मेनू के लिए *MENU* लिखें।",
             ],
 
@@ -358,7 +358,7 @@ class WhatsAppOnboardingTranslations
                 'onboarding_exited_guest' => "🛑 *टर्फ नोंदणी रद्द केली आहे.*\n\n🏠 *TurfBooking मुख्य मेनू* — आम्ही तुम्हाला कशी मदत करू शकतो? (*1–5* निवडा):\n1️⃣ खेळण्यासाठी टर्फ बुक करा\n2️⃣ तुमचा टर्फ नोंदणी करा *(0% कमिशन · ३० दिवस फ्री ट्रायल)*\n3️⃣ पार्टनर फायदे व माहिती\n4️⃣ डेमो कॉल / सपोर्ट\n5️⃣ भाषा बदला",
                 'menu_book_turf_reply' => "🏏 *तुमच्या जवळील स्पोर्ट्स टर्फ किंवा बॉक्स क्रिकेट बुक करा!*\n\n• 🌐 ऑनलाइन बुकिंग: {web_url}\n• 📱 अ‍ॅप डाउनलोड करा: {app_url}\n\n_(मुख्य मेनूसाठी कधीही *MENU* लिहा.)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking वर तुमचा टर्फ का जोडावा?*\n\n✅ पहिले ३० दिवस *0% कमिशन फ्री ट्रायल*\n✅ खेळाडूंसाठी झटपट *QR कोड बुकिंग लिंक*\n✅ *ऑनलाइन + वॉक-इन स्लॉट्स* एकाच कॅलेंडरमध्ये\n✅ थेट *UPI आणि बँक पेआउट्स*\n\n🔗 अधिक माहिती: {partner_url}\nसुरू करण्यासाठी कधीही *2* किंवा *ONBOARD* लिहा!",
-                'menu_support_reply' => "📞 *TurfBooking सपोर्ट टीम*\n\nतुमची विनंती नोंदवली आहे!\n• कॉल / WhatsApp: *+91 9769409405*\n• संपर्क: {contact_url}\n\n_(मुख्य मेनूसाठी *MENU* लिहा.)_",
+                'menu_support_reply' => "📞 *TurfBooking सपोर्ट टीम*\n\nतुमची विनंती नोंदवली आहे!\n\n📱 *सपोर्ट संपर्क क्रमांक:*\n• *+91 90961 89183*\n• *+91 91561 89183*\n• *+91 93071 89183*\n\n🌐 संपर्क: {contact_url}\n\n_(मुख्य मेनूसाठी *MENU* लिहा.)_",
                 'menu_my_turfs_reply' => "🏟️ *तुमचे नोंदणीकृत टर्फ:*\n\n{turfs_summary}\n\n🔐 पार्टनर डॅशबोर्ड: {login_url}\n\nबदल करण्यासाठी *UPDATE* लिहा, किंवा मुख्य मेनूसाठी *MENU* लिहा.",
             ],
 
@@ -396,7 +396,7 @@ class WhatsAppOnboardingTranslations
                 'onboarding_exited_guest' => "🛑 *ટર્ફ ઓનબોર્ડિંગ રદ કરવામાં આવ્યું છે.*\n\n🏠 *TurfBooking મુખ્ય મેનુ* — આજે અમે આપની શું મદદ કરી શકીએ? (*1–5* પસંદ કરો):\n1️⃣ રમવા માટે ટર્ફ બુક કરો\n2️⃣ તમારું ટર્ફ રજીસ્ટર કરો *(0% કમિશન · 30 દિવસ ફ્રી ટ્રાયલ)*\n3️⃣ પાર્ટનર ફાયદા અને માહિતી\n4️⃣ ડેમો કોલ / સપોર્ટ\n5️⃣ ભાષા બદલો",
                 'menu_book_turf_reply' => "🏏 *તમારી નજીકનું સ્પોર્ટ્સ ટર્ફ કે બોક્સ ક્રિકેટ બુક કરો!*\n\n• 🌐 ઓનલાઇન બુક કરો: {web_url}\n• 📱 એપ ડાઉનલોડ કરો: {app_url}\n\n_(મુખ્ય મેનુ માટે *MENU* લખો.)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking પર તમારું ટર્ફ કેમ જોડવું?*\n\n✅ પ્રથમ 30 દિવસ *0% કમિશન ફ્રી ટ્રાયલ*\n✅ ખેલાડીઓ માટે *QR કોડ બુકિંગ લિંક*\n✅ *ઓનલાઇન + વોક-ઇન સ્લોટ્સ* મેનેજમેન્ટ\n✅ સીધા *UPI અને બેંક પેઆઉટ*\n\n🔗 વધુ માહિતી: {partner_url}\nશરૂ કરવા *2* અથવા *ONBOARD* લખો!",
-                'menu_support_reply' => "📞 *TurfBooking સપોર્ટ ટીમ*\n\nઅમારી ટીમ ટૂંક સમયમાં સંપર્ક કરશે!\n• કોલ / WhatsApp: *+91 9769409405*\n• વેબસાઇટ: {contact_url}\n\n_(મુખ્ય મેનુ માટે *MENU* લખો.)_",
+                'menu_support_reply' => "📞 *TurfBooking સપોર્ટ ટીમ*\n\nઅમારી ટીમ ટૂંક સમયમાં સંપર્ક કરશે!\n\n📱 *સપોર્ટ સંપર્ક નંબર:*\n• *+91 90961 89183*\n• *+91 91561 89183*\n• *+91 93071 89183*\n\n🌐 વેબસાઇટ: {contact_url}\n\n_(મુખ્ય મેનુ માટે *MENU* લખો.)_",
                 'menu_my_turfs_reply' => "🏟️ *તમારા રજીસ્ટર્ડ ટર્ફ:*\n\n{turfs_summary}\n\n🔐 પાર્ટનર ડેશબોર્ડ: {login_url}\n\nફેરફાર માટે *UPDATE* લખો, અથવા *MENU* લખો.",
             ],
 
@@ -434,7 +434,7 @@ class WhatsAppOnboardingTranslations
                 'onboarding_exited_guest' => "🛑 *Turf onboarding cancel ho gayi — koi baat nahi!*\n\n🏠 *TurfBooking Main Menu* — aaj hum aapki kya help kar sakte hain? (*1–5* choose karein):\n1️⃣ Book a Turf to Play\n2️⃣ List / Onboard My Turf *(0% Commission · 30-Day Free Trial)*\n3️⃣ Partner Pricing & Benefits\n4️⃣ Request Demo Call / Support\n5️⃣ Change Language",
                 'menu_book_turf_reply' => "🏏 *Apne paas Sports Turf ya Box Cricket Book karein!*\n\n• 🌐 Online Book karein: {web_url}\n• 📱 Player App Download karein: {app_url}\n\n_(Main Menu ke liye kabhi bhi *MENU* likhein.)_",
                 'menu_partner_info_reply' => "🏟️ *TurfBooking par apna Turf kyun list karein?*\n\n✅ First 30 days *0% Commission Free Trial*\n✅ Instant *QR Code Standee* for player bookings\n✅ *Online + Walk-in Slots* ek hi calendar mein\n✅ Direct *UPI & Bank Payouts*\n\n🔗 More info: {partner_url}\nReady hone par *2* ya *ONBOARD* likhein!",
-                'menu_support_reply' => "📞 *TurfBooking Support Team*\n\nHumne aapकी request note kar li hai!\n• Call / WhatsApp: *+91 9769409405*\n• Contact: {contact_url}\n\n_(Main Menu ke liye *MENU* likhein.)_",
+                'menu_support_reply' => "📞 *TurfBooking Support Team*\n\nHumne aapki request note kar li hai!\n\n📱 *Support Contact Numbers:*\n• *+91 90961 89183*\n• *+91 91561 89183*\n• *+91 93071 89183*\n\n🌐 Contact: {contact_url}\n\n_(Main Menu ke liye *MENU* likhein.)_",
                 'menu_my_turfs_reply' => "🏟️ *Aapke Turfs:*\n\n{turfs_summary}\n\n🔐 Partner Dashboard: {login_url}\n\nEdit karne ke liye *UPDATE* likhein, ya Main Menu ke liye *MENU* likhein.",
             ],
         ];
