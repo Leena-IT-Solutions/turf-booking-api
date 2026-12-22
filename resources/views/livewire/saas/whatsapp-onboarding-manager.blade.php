@@ -41,6 +41,13 @@ new #[Layout('layouts.app')] class extends Component
         $this->waDiagnostics = $wa->diagnose();
     }
 
+    public function autoCreateMetaTemplate(WhatsAppService $wa): void
+    {
+        $res = $wa->createOnboardingTemplateOnMeta('turf_partner_welcome');
+        $this->inviteFeedback = $res;
+        $this->waDiagnostics = $wa->diagnose();
+    }
+
     public function updatingSearch(): void
     {
         $this->resetPage();
@@ -151,6 +158,11 @@ new #[Layout('layouts.app')] class extends Component
                 <span wire:loading.remove wire:target="runDiagnostics">🔍 Diagnose WhatsApp API &amp; Template</span>
                 <span wire:loading wire:target="runDiagnostics">Checking Meta API…</span>
             </button>
+            <button type="button" wire:click="autoCreateMetaTemplate" wire:loading.attr="disabled"
+                    class="rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-emerald-700">
+                <span wire:loading.remove wire:target="autoCreateMetaTemplate">⚡ Auto-Create Template on Meta</span>
+                <span wire:loading wire:target="autoCreateMetaTemplate">Creating on Meta…</span>
+            </button>
             <span class="rounded-xl bg-gray-100 px-3 py-1.5 text-gray-700">Total: {{ $stats['total'] }}</span>
             <span class="rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-amber-700">In Progress: {{ $stats['active'] }}</span>
             <span class="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-emerald-700">Completed: {{ $stats['completed'] }}</span>
@@ -170,8 +182,13 @@ new #[Layout('layouts.app')] class extends Component
 
     @if($waDiagnostics)
         <div role="status" aria-live="polite"
-             class="rounded-2xl border px-4 py-3 text-xs font-semibold {{ !empty($waDiagnostics['ok']) ? 'bg-indigo-50 border-indigo-200 text-indigo-900' : 'bg-rose-50 border-rose-200 text-rose-800' }}">
-            {{ !empty($waDiagnostics['ok']) ? '✓' : '✕' }} {{ $waDiagnostics['message'] ?? '' }}
+             class="rounded-2xl border px-4 py-3 text-xs space-y-1.5 {{ !empty($waDiagnostics['ok']) ? 'bg-indigo-50 border-indigo-200 text-indigo-900' : 'bg-rose-50 border-rose-200 text-rose-800' }}">
+            <p class="font-bold">{{ !empty($waDiagnostics['ok']) ? '✓' : '✕' }} {{ $waDiagnostics['message'] ?? '' }}</p>
+            @if(!empty($waDiagnostics['all_templates']))
+                <p class="font-mono text-[11px] text-indigo-700">
+                    <strong>Templates on this WABA:</strong> {{ implode(' · ', $waDiagnostics['all_templates']) }}
+                </p>
+            @endif
         </div>
     @endif
 
