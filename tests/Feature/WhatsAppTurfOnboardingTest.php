@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\Location;
 use App\Models\SaasSetting;
 use App\Models\Sport;
 use App\Models\Turf;
@@ -410,6 +411,121 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->sendWaWebhook($phone, ['type' => 'text', 'text' => ['body' => '2']]);
         $freshSession = WhatsappOnboardingSession::where('mobile', '9844556677')->latest('id')->firstOrFail();
         $this->assertSame('owner_name', $freshSession->step);
+    }
+
+    public function test_communication_language_is_asked_only_once_on_first_contact_and_remembered_forever_afterwards(): void
+    {
+        Http::fake([
+            'https://graph.facebook.com/v21.0/1235536072981098/messages' => Http::response([
+                'messages' => [['id' => 'wamid.langonce123']],
+            ], 200),
+            'https://crm.infoleena.com/*' => Http::response(['status' => 'LEAD_INGESTED'], 201),
+        ]);
+
+        // --- PART A: Brand-new lead/visitor (even greeting in Devanagari "नमस्कार") is asked language ONCE, then remembered across RESTART & future sessions ---
+        $leadPhone = '919855112233';
+
+        // 1. First-ever contact ("नमस्कार") -> must NOT guess Hindi over Marathi; asks Language Picker ONCE!
+        $this->sendWaWebhook($leadPhone, ['type' => 'text', 'text' => ['body' => 'नमस्कार']], 'Sagar Jadhav');
+        $leadSession = WhatsappOnboardingSession::where('mobile', '9855112233')->latest('id')->firstOrFail();
+        $this->assertSame('language', $leadSession->step);
+        $this->assertFalse((bool) $leadSession->language_selected);
+
+        // 2. User picks Marathi (`3`) -> remembered!
+        $this->sendWaWebhook($leadPhone, ['type' => 'text', 'text' => ['body' => '3']]);
+        $leadSession->refresh();
+        $this->assertSame('mr', $leadSession->language);
+        $this->assertTrue((bool) $leadSession->language_selected);
+        $this->assertSame('owner_name', $leadSession->step);
+
+        // 3. User enters name, then types "RESTART" -> must NOT ask language again; restarts directly at owner_name in Marathi!
+        $this->sendWaWebhook($leadPhone, ['type' => 'text', 'text' => ['body' => 'Sagar Jadhav']]);
+        $this->assertSame('turf_name', $leadSession->fresh()->step);
+
+        $this->sendWaWebhook($leadPhone, ['type' => 'text', 'text' => ['body' => 'RESTART']]);
+        $restartedSession = WhatsappOnboardingSession::where('mobile', '9855112233')->latest('id')->firstOrFail();
+        $this->assertSame('mr', $restartedSession->language);
+        $this->assertTrue((bool) $restartedSession->language_selected);
+        $this->assertSame('owner_name', $restartedSession->step);
+
+        // 4. Days later (previous session abandoned), user messages "Hi" -> skips language picker and greets directly at owner_name in Marathi!
+        $restartedSession->update(['status' => 'abandoned']);
+        $this->sendWaWebhook($leadPhone, ['type' => 'text', 'text' => ['body' => 'Hi']], 'Sagar Jadhav');
+        $futureSession = WhatsappOnboardingSession::where('mobile', '9855112233')->latest('id')->firstOrFail();
+        $this->assertNotSame($restartedSession->id, $futureSession->id);
+        $this->assertSame('mr', $futureSession->language);
+        $this->assertTrue((bool) $futureSession->language_selected);
+        $this->assertSame('owner_name', $futureSession->step);
+        $this->assertNull($futureSession->getData('owner_name')); // "Hi" was NOT saved as owner_name!
+
+        // --- PART B: Website-registered Turf Owner (`whatsapp_language = null`) chatting on WhatsApp for the VERY FIRST time ---
+        $webOwner = User::create([
+            'name' => 'Mehul Shah',
+            'email' => 'mehul@turf.infoleena.com',
+            'mobile' => '9866778899',
+            'password' => bcrypt('password'),
+            'whatsapp_language' => null,
+        ]);
+        $loc = Location::create([
+            'user_id' => $webOwner->id,
+            'name' => 'Shah Arena (Ahmedabad)',
+            'address' => 'Navrangpura, Ahmedabad, Gujarat',
+            'latitude' => 23.0365,
+            'longitude' => 72.5611,
+            'contact_number' => '9866778899',
+            'email' => $webOwner->email,
+        ]);
+        $webTurf = Turf::create([
+            'location_id' => $loc->id,
+            'name' => 'Shah Box Cricket',
+            'type' => 'Synthetic',
+            'is_active' => true,
+            'status' => 'Approved',
+            'onboarded_by' => $webOwner->id,
+            'is_booking_open' => true,
+        ]);
+
+        // 1. Web owner sends "UPDATE" on WhatsApp for the very first time -> asked communication language ONCE!
+        $this->sendWaWebhook('919866778899', ['type' => 'text', 'text' => ['body' => 'UPDATE']], 'Mehul Shah');
+        $ownerSession = WhatsappOnboardingSession::where('mobile', '9866778899')->latest('id')->firstOrFail();
+        $this->assertSame('language', $ownerSession->step);
+        $this->assertFalse((bool) $ownerSession->language_selected);
+        $this->assertSame('update_menu', $ownerSession->getData('return_step'));
+
+        // 2. Web owner chooses Gujarati (`4`) -> persists `users.whatsapp_language = 'gu'` immediately and opens `update_menu`!
+        $this->sendWaWebhook('919866778899', ['type' => 'text', 'text' => ['body' => '4']]);
+        $ownerSession->refresh();
+        $webOwner->refresh();
+        $this->assertSame('gu', $webOwner->whatsapp_language);
+        $this->assertSame('gu', $ownerSession->language);
+        $this->assertTrue((bool) $ownerSession->language_selected);
+        $this->assertSame('update_menu', $ownerSession->step);
+        $this->assertSame($webTurf->id, $ownerSession->turf_id);
+
+        // 3. Even if all sessions are completed/abandoned, next time Mehul messages "Hi" or "NEW", Gujarati is remembered without asking again!
+        $ownerSession->update(['status' => 'completed', 'step' => 'completed']);
+        $this->sendWaWebhook('919866778899', ['type' => 'text', 'text' => ['body' => 'Hi']]);
+        $this->assertSame('update_menu', $ownerSession->fresh()->step);
+        $this->assertSame('gu', $ownerSession->fresh()->language);
+
+        $this->sendWaWebhook('919866778899', ['type' => 'text', 'text' => ['body' => 'NEW']]);
+        $newTurfSession = WhatsappOnboardingSession::where('mobile', '9866778899')->latest('id')->firstOrFail();
+        $this->assertSame('gu', $newTurfSession->language);
+        $this->assertTrue((bool) $newTurfSession->language_selected);
+        $this->assertSame('turf_name', $newTurfSession->step);
+
+        // --- PART C: First-time visitor who immediately sends "MENU" / "0" is asked language ONCE and then lands on Main Menu ---
+        $guestPhone = '919877001122';
+        $this->sendWaWebhook($guestPhone, ['type' => 'text', 'text' => ['body' => 'MENU']], 'Priya');
+        $guestSession = WhatsappOnboardingSession::where('mobile', '9877001122')->latest('id')->firstOrFail();
+        $this->assertSame('language', $guestSession->step);
+        $this->assertSame('home_menu', $guestSession->getData('return_step'));
+
+        $this->sendWaWebhook($guestPhone, ['type' => 'text', 'text' => ['body' => '2']]); // Hindi
+        $guestSession->refresh();
+        $this->assertSame('hi', $guestSession->language);
+        $this->assertTrue((bool) $guestSession->language_selected);
+        $this->assertSame('home_menu', $guestSession->step);
     }
 
     protected function sendWaWebhook(string $from, array $messagePart, string $profileName = 'Turf Partner'): void

@@ -16,6 +16,7 @@ use App\Models\WhatsappOnboardingSession;
 use App\Notifications\TurfSubmittedForVerification;
 use App\Support\IndianStates;
 use App\Support\WhatsAppOnboardingTranslations as Tr;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
@@ -53,7 +54,14 @@ class WhatsAppTurfOnboardingService
                 $session->language_label = $resolved['label'];
                 $session->language_selected = true;
                 if ($session->step === 'language') {
-                    $session->step = 'owner_name';
+                    $session->step = $this->nextIncompleteStep($session, 'owner_name');
+                }
+                $owner = $session->user ?: $this->findOwnerByMobile($mobile);
+                if ($owner) {
+                    $session->user_id = $session->user_id ?: $owner->id;
+                    if ($owner->whatsapp_language !== $resolved['code']) {
+                        $owner->update(['whatsapp_language' => $resolved['code']]);
+                    }
                 }
             }
         }
@@ -148,18 +156,41 @@ class WhatsAppTurfOnboardingService
             return $this->startOrInvite($mobile, $owner?->name);
         }
 
-        $session = $latestSession ?: $this->createFreshSession($mobile, $owner?->name, $owner?->whatsapp_language ?: 'en', Tr::LABELS[$owner?->whatsapp_language ?: 'en'] ?? 'English', true);
+        $remembered = ($latestSession && $latestSession->language_selected)
+            ? ['code' => $latestSession->language, 'label' => $latestSession->language_label ?: (Tr::LABELS[$latestSession->language] ?? 'English')]
+            : $this->resolveRememberedLanguage($mobile, $owner);
+
+        $session = $latestSession ?: $this->createFreshSession(
+            $mobile,
+            $owner?->name,
+            $remembered['code'] ?? null,
+            $remembered['label'] ?? null,
+            true
+        );
 
         $targetTurf = $turfId ? $turfs->firstWhere('id', $turfId) : ($turfs->count() === 1 ? $turfs->first() : null);
+        $targetStep = ($turfId || $turfs->count() === 1) ? 'update_menu' : 'select_turf';
 
         $session->user_id = $owner?->id ?? $session->user_id;
         $session->turf_id = $targetTurf?->id ?? $session->turf_id ?? $turfs->first()->id;
         $session->status = 'active';
-        $session->step = ($turfId || $turfs->count() === 1) ? 'update_menu' : 'select_turf';
-        $session->language_selected = true;
-        $session->save();
 
-        $res = $this->sendPromptForCurrentStep($session);
+        if (! $remembered) {
+            $session->putData('return_step', $targetStep);
+            $session->step = 'language';
+            $session->language_selected = false;
+            $session->save();
+
+            $res = $this->promptLanguagePicker($session);
+        } else {
+            $session->language = $remembered['code'];
+            $session->language_label = $remembered['label'];
+            $session->language_selected = true;
+            $session->step = $targetStep;
+            $session->save();
+
+            $res = $this->sendPromptForCurrentStep($session);
+        }
 
         return [
             'ok' => ! empty($res['ok']),
@@ -179,7 +210,7 @@ class WhatsAppTurfOnboardingService
 
         // Also support pre-normalized single message payload forwarded from CRM
         if (! empty($payload['from']) && isset($payload['type'])) {
-            \Illuminate\Support\Facades\Cache::forever('whatsapp_last_inbound_webhook_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
+            Cache::forever('whatsapp_last_inbound_webhook_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
             if ($this->handleIncomingMessage($payload, $overrideMediaToken, $onlyIfActiveOrTrigger)) {
                 return 1;
             }
@@ -219,7 +250,7 @@ class WhatsAppTurfOnboardingService
                     if ($from === '') {
                         continue;
                     }
-                    \Illuminate\Support\Facades\Cache::forever('whatsapp_last_inbound_webhook_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
+                    Cache::forever('whatsapp_last_inbound_webhook_at', now()->timezone('Asia/Kolkata')->format('d M, h:i:s A'));
                     $msg['profile_name'] = $msg['profile_name'] ?? ($profileNamesByWaId[$from] ?? null);
                     if ($this->handleIncomingMessage($msg, $overrideMediaToken, $onlyIfActiveOrTrigger)) {
                         $processed++;
@@ -244,7 +275,7 @@ class WhatsAppTurfOnboardingService
 
         // Deduplicate inbound WhatsApp message ID (`wamid`) so dual-app webhooks or Meta retries never double-process a tap!
         $msgId = trim((string) ($msg['id'] ?? ''));
-        if ($msgId !== '' && ! \Illuminate\Support\Facades\Cache::add('wa_inbound_seen_'.$msgId, true, now()->addHours(6))) {
+        if ($msgId !== '' && ! Cache::add('wa_inbound_seen_'.$msgId, true, now()->addHours(6))) {
             return WhatsappOnboardingSession::where('mobile', $mobile)->latest('id')->first();
         }
 
@@ -295,10 +326,16 @@ class WhatsAppTurfOnboardingService
             }
         }
 
+        $rememberedLang = $this->resolveRememberedLanguage($mobile, $existingOwner);
+
         // If user already completed onboarding (or already owns turf(s) and session is completed) -> route into Update Menu, New Turf, or Language Picker!
-        if ($latestSession && $latestSession->status === 'completed') {
+        if ($latestSession && $latestSession->status === 'completed' && $rememberedLang !== null) {
+            $latestSession->language = $rememberedLang['code'];
+            $latestSession->language_label = $rememberedLang['label'];
+            $latestSession->language_selected = true;
+
             if (in_array($upperCmd, ['NEW', 'CMD_NEW', 'ADD NEW TURF'], true)) {
-                $session = $this->createFreshSession($mobile, $profileName ?: $latestSession->profile_name, $latestSession->language, $latestSession->language_label, true);
+                $session = $this->createFreshSession($mobile, $profileName ?: $latestSession->profile_name, $rememberedLang['code'], $rememberedLang['label'], true);
                 $session->appendMessage('in', $rawText ?: '[NEW]', $type);
                 $this->sendPromptForCurrentStep($session);
 
@@ -377,6 +414,18 @@ class WhatsAppTurfOnboardingService
         };
         $session->appendMessage('in', $inboundSummary, $type);
 
+        // Global command: LANG / LANGUAGE / भाषा (explicit user request to change remembered language)
+        if (in_array($upperCmd, ['LANG', 'LANGUAGE', 'CHANGE LANGUAGE', 'CMD_LANG'], true) || in_array(trim($rawText), ['भाषा', 'ભાષા'], true)) {
+            if ($session->step !== 'language') {
+                $session->putData('return_step', $session->step);
+            }
+            $session->step = 'language';
+            $session->save();
+            $this->promptLanguagePicker($session);
+
+            return $session;
+        }
+
         // Global command: EXIT / 0 / CANCEL / HOME / STOP -> cancels accidental onboarding and redirects to Main Menu!
         if ($this->isExitToHomeCommand($upperCmd, $rawText, $session->step, $existingTurfs->isNotEmpty())) {
             $isCancelAction = ! in_array($upperCmd, ['MENU', 'HOME', 'MAIN MENU', 'CMD_HOME'], true)
@@ -385,11 +434,26 @@ class WhatsAppTurfOnboardingService
             return $this->exitToHomeMenu($session, $existingOwner, $existingTurfs, $isCancelAction);
         }
 
-        // Global command: NEW (force fresh new turf onboarding)
-        if ((in_array($upperCmd, ['NEW', 'CMD_NEW'], true) && (str_starts_with($session->step, 'edit_') || $session->step === 'home_menu')) || ($upperCmd === 'CMD_NEW')) {
+        // Global command: NEW (force fresh new turf onboarding, preserving remembered language if already selected once)
+        if ((in_array($upperCmd, ['NEW', 'CMD_NEW'], true) && (str_starts_with($session->step, 'edit_') || in_array($session->step, ['home_menu', 'update_menu', 'select_turf'], true) || $existingTurfs->isNotEmpty())) || ($upperCmd === 'CMD_NEW')) {
+            $remembered = $session->language_selected
+                ? ['code' => $session->language, 'label' => $session->language_label ?: (Tr::LABELS[$session->language] ?? 'English')]
+                : $rememberedLang;
+
             $session->update(['status' => 'abandoned']);
-            $fresh = $this->createFreshSession($mobile, $profileName, $session->language, $session->language_label, true);
-            $this->sendPromptForCurrentStep($fresh);
+            $fresh = $this->createFreshSession(
+                $mobile,
+                $profileName ?: $session->profile_name,
+                $remembered['code'] ?? null,
+                $remembered['label'] ?? null,
+                true
+            );
+
+            if (! $fresh->language_selected || $fresh->step === 'language') {
+                $this->promptLanguagePicker($fresh);
+            } else {
+                $this->sendPromptForCurrentStep($fresh);
+            }
 
             return $fresh;
         }
@@ -400,10 +464,28 @@ class WhatsAppTurfOnboardingService
             $session->turf_id = ($session->turf_id && $existingTurfs->contains('id', $session->turf_id))
                 ? $session->turf_id
                 : $existingTurfs->first()->id;
-            $session->step = ($existingTurfs->count() > 1 && in_array($upperCmd, ['UPDATE', 'MANAGE'], true) && ! str_starts_with($session->step, 'edit_'))
+            $targetUpdateStep = ($existingTurfs->count() > 1 && in_array($upperCmd, ['UPDATE', 'MANAGE'], true) && ! str_starts_with($session->step, 'edit_'))
                 ? 'select_turf'
                 : 'update_menu';
+
+            $remembered = $session->language_selected
+                ? ['code' => $session->language, 'label' => $session->language_label ?: (Tr::LABELS[$session->language] ?? 'English')]
+                : $rememberedLang;
+
+            if (! $remembered) {
+                $session->putData('return_step', $targetUpdateStep);
+                $session->step = 'language';
+                $session->language_selected = false;
+                $session->save();
+                $this->promptLanguagePicker($session);
+
+                return $session;
+            }
+
+            $session->language = $remembered['code'];
+            $session->language_label = $remembered['label'];
             $session->language_selected = true;
+            $session->step = $targetUpdateStep;
             $session->save();
             $this->sendPromptForCurrentStep($session);
 
@@ -412,6 +494,23 @@ class WhatsAppTurfOnboardingService
 
         // Global command: SWITCH TURF when owner has 2+ turfs
         if ($existingTurfs->count() > 1 && in_array($upperCmd, ['SWITCH', 'TURFS', 'CMD_SWITCH_TURF'], true)) {
+            $remembered = $session->language_selected
+                ? ['code' => $session->language, 'label' => $session->language_label ?: (Tr::LABELS[$session->language] ?? 'English')]
+                : $rememberedLang;
+
+            if (! $remembered) {
+                $session->putData('return_step', 'select_turf');
+                $session->step = 'language';
+                $session->language_selected = false;
+                $session->save();
+                $this->promptLanguagePicker($session);
+
+                return $session;
+            }
+
+            $session->language = $remembered['code'];
+            $session->language_label = $remembered['label'];
+            $session->language_selected = true;
             $session->step = 'select_turf';
             $session->save();
             $this->sendPromptForCurrentStep($session);
@@ -419,25 +518,28 @@ class WhatsAppTurfOnboardingService
             return $session;
         }
 
-        // Global command: RESTART / RESET
+        // Global command: RESTART / RESET (resets form data, keeps remembered language without re-asking!)
         if (in_array($upperCmd, ['RESTART', 'RESET', 'START OVER'], true)) {
+            $remembered = $session->language_selected
+                ? ['code' => $session->language, 'label' => $session->language_label ?: (Tr::LABELS[$session->language] ?? 'English')]
+                : $rememberedLang;
+
             $session->update(['status' => 'abandoned']);
-            $fresh = $this->createFreshSession($mobile, $profileName, 'en', 'English', true);
-            $this->promptLanguagePicker($fresh);
+            $fresh = $this->createFreshSession(
+                $mobile,
+                $profileName ?: $session->profile_name,
+                $remembered['code'] ?? null,
+                $remembered['label'] ?? null,
+                true
+            );
+
+            if (! $fresh->language_selected || $fresh->step === 'language') {
+                $this->promptLanguagePicker($fresh);
+            } else {
+                $this->sendPromptForCurrentStep($fresh);
+            }
 
             return $fresh;
-        }
-
-        // Global command: LANG / LANGUAGE / भाषा
-        if (in_array($upperCmd, ['LANG', 'LANGUAGE', 'CHANGE LANGUAGE', 'CMD_LANG'], true) || in_array(trim($rawText), ['भाषा', 'ભાષા'], true)) {
-            if ($session->step !== 'language') {
-                $session->putData('return_step', $session->step);
-            }
-            $session->step = 'language';
-            $session->save();
-            $this->promptLanguagePicker($session);
-
-            return $session;
         }
 
         // Brand-new inbound conversation:
@@ -455,29 +557,39 @@ class WhatsAppTurfOnboardingService
                 return $session;
             }
 
-            // Let them pick language first, then return right into $targetUpdateStep!
+            // Very first WhatsApp conversation for a web-registered owner -> ask language ONCE, then return into $targetUpdateStep!
             $session->putData('return_step', $targetUpdateStep);
+            $session->step = 'language';
             $session->save();
         }
 
-        // Brand-new inbound conversation (e.g. user sent "Hi" / "Onboard my turf" first):
+        // Brand-new inbound conversation for a first-time phone number (step === 'language'):
         if ($isNewSession && $session->step === 'language') {
-            $langChoice = Tr::resolveLanguageSelection($interactiveId !== '' ? $interactiveId : $normalizedDigitsText);
-            if ($langChoice && ! in_array(strtolower(trim($rawText)), ['hi', 'hello', 'hey', 'start', 'turf', 'onboard'], true)) {
+            $langChoice = Tr::resolveLanguageSelection($interactiveId !== '' ? $interactiveId : $normalizedDigitsText, false)
+                ?? Tr::resolveLanguageSelection($rawText, false);
+            if ($langChoice) {
                 $this->applyLanguageChoice($session, $langChoice['code'], $langChoice['label']);
 
                 return $session;
             }
 
-            // Auto-detect native Indian script if they greeted in Hindi/Marathi/Gujarati/Tamil/etc.
-            $scriptLang = Tr::detectScriptLanguage($rawText);
-            if ($scriptLang) {
-                $this->applyLanguageChoice($session, $scriptLang['code'], $scriptLang['label']);
+            $this->promptLanguagePicker($session);
 
-                return $session;
+            return $session;
+        }
+
+        // Brand-new inbound session for a returning phone number whose language is ALREADY remembered:
+        if ($isNewSession && $session->language_selected) {
+            if ($type === 'button') {
+                $btnLang = Tr::resolveLanguageSelection($rawText, false);
+                if ($btnLang) {
+                    $this->applyLanguageChoice($session, $btnLang['code'], $btnLang['label']);
+
+                    return $session;
+                }
             }
 
-            $this->promptLanguagePicker($session);
+            $this->sendPromptForCurrentStep($session);
 
             return $session;
         }
@@ -552,6 +664,14 @@ class WhatsAppTurfOnboardingService
         $session->language_label = $label;
         $session->language_selected = true;
 
+        $owner = $session->user ?: $this->findOwnerByMobile($session->mobile);
+        if ($owner) {
+            $session->user_id = $session->user_id ?: $owner->id;
+            if ($owner->whatsapp_language !== $code) {
+                $owner->update(['whatsapp_language' => $code]);
+            }
+        }
+
         $returnStep = (string) $session->getData('return_step', '');
         if ($returnStep !== '' && $returnStep !== 'language') {
             $session->putData('return_step', null);
@@ -563,10 +683,6 @@ class WhatsAppTurfOnboardingService
             $session->step = $this->nextIncompleteStep($session, 'owner_name');
         }
         $session->save();
-
-        if ($session->user_id) {
-            User::where('id', $session->user_id)->update(['whatsapp_language' => $code]);
-        }
 
         $confirm = Tr::text('lang_switched', $code, ['lang' => $label], $label);
         $this->whatsapp->sendText($session->mobile, $confirm);
@@ -733,6 +849,7 @@ class WhatsAppTurfOnboardingService
                 $sLower = mb_strtolower($sport->name);
                 if (str_contains($lowerInput, $sLower)) {
                     $selectedIds[] = $sport->id;
+
                     continue;
                 }
                 foreach ($keywordAliases as $canonical => $aliases) {
@@ -2084,9 +2201,14 @@ class WhatsAppTurfOnboardingService
 
     protected function isReservedCommandWord(string $text): bool
     {
-        $u = strtoupper(trim($text));
+        $u = mb_strtoupper(trim($text));
 
-        return in_array($u, ['0', 'EXIT', 'QUIT', 'CANCEL', 'MENU', 'MAIN MENU', 'HOME', 'STOP', 'BACK', 'HELP', 'LANG', 'LANGUAGE', 'NEW', 'UPDATE', 'EDIT', 'RESTART', 'RESET'], true);
+        return in_array($u, [
+            '0', 'EXIT', 'QUIT', 'CANCEL', 'MENU', 'MAIN MENU', 'HOME', 'STOP', 'BACK', 'HELP',
+            'LANG', 'LANGUAGE', 'CHANGE LANGUAGE', 'NEW', 'UPDATE', 'EDIT', 'MANAGE', 'RESTART', 'RESET',
+            'HI', 'HII', 'HELLO', 'HEY', 'START', 'ONBOARD', 'ONBOARD MY TURF', 'LIST MY TURF',
+            'START IN ENGLISH', 'हिन्दी में शुरू करें', 'मराठीत सुरू करा', 'नमस्कार', 'नमस्ते',
+        ], true);
     }
 
     protected function exitToHomeMenu(
@@ -2097,6 +2219,10 @@ class WhatsAppTurfOnboardingService
     ): WhatsappOnboardingSession {
         $existingOwner = $existingOwner ?: ($session->user ?: $this->findOwnerByMobile($session->mobile));
         $existingTurfs = $existingTurfs ?: $this->ownerTurfs($existingOwner, $session);
+
+        $remembered = $session->language_selected
+            ? ['code' => $session->language, 'label' => $session->language_label ?: (Tr::LABELS[$session->language] ?? 'English')]
+            : $this->resolveRememberedLanguage($session->mobile, $existingOwner);
 
         // Only show "Turf setup cancelled" ONCE when actually aborting an in-progress onboarding step!
         $onboardingSteps = ['owner_name', 'turf_name', 'surface_type', 'location', 'sports', 'hours', 'pricing', 'photos'];
@@ -2117,8 +2243,23 @@ class WhatsAppTurfOnboardingService
         if ($existingTurfs->isNotEmpty() && (! $session->turf_id || ! $existingTurfs->contains('id', $session->turf_id))) {
             $session->turf_id = $existingTurfs->first()->id;
         }
-        $session->step = 'home_menu';
         $session->status = 'active';
+
+        // If this user has NEVER chosen a communication language yet, ask once and then return directly to home_menu!
+        if (! $remembered) {
+            $session->putData('return_step', 'home_menu');
+            $session->step = 'language';
+            $session->language_selected = false;
+            $session->save();
+
+            $this->promptLanguagePicker($session);
+
+            return $session;
+        }
+
+        $session->language = $remembered['code'];
+        $session->language_label = $remembered['label'];
+        $session->step = 'home_menu';
         $session->language_selected = true;
         $session->save();
 
@@ -2320,11 +2461,47 @@ class WhatsAppTurfOnboardingService
         return $this->createFreshSession($mobile, $profileName);
     }
 
+    /**
+     * Look up any communication language already chosen once by this 10-digit mobile number:
+     * 1. `users.whatsapp_language` on an existing User account
+     * 2. Any prior `WhatsappOnboardingSession` row for this phone where `language_selected = true`
+     *
+     * Returns `['code' => string, 'label' => string]` if already chosen before, or `null` on very first contact.
+     */
+    protected function resolveRememberedLanguage(string $mobile, ?User $existingUser = null): ?array
+    {
+        $existingUser = $existingUser ?: $this->findOwnerByMobile($mobile);
+        if ($existingUser && ! empty($existingUser->whatsapp_language)) {
+            $code = (string) $existingUser->whatsapp_language;
+
+            return [
+                'code' => $code,
+                'label' => Tr::LABELS[$code] ?? ucfirst($code),
+            ];
+        }
+
+        $priorSession = WhatsappOnboardingSession::where('mobile', $mobile)
+            ->where('language_selected', true)
+            ->latest('id')
+            ->first();
+
+        if ($priorSession && ! empty($priorSession->language)) {
+            $code = (string) $priorSession->language;
+
+            return [
+                'code' => $code,
+                'label' => $priorSession->language_label ?: (Tr::LABELS[$code] ?? ucfirst($code)),
+            ];
+        }
+
+        return null;
+    }
+
     protected function createFreshSession(
         string $mobile,
         ?string $profileName = null,
-        string $lang = 'en',
-        string $langLabel = 'English',
+        ?string $explicitLang = null,
+        ?string $explicitLangLabel = null,
         bool $forceNewOnboarding = false
     ): WhatsappOnboardingSession {
         $data = [];
@@ -2333,18 +2510,29 @@ class WhatsAppTurfOnboardingService
         }
 
         $existingUser = $this->findOwnerByMobile($mobile);
-        if ($existingUser && $existingUser->whatsapp_language) {
-            $lang = $existingUser->whatsapp_language;
-            $langLabel = Tr::LABELS[$lang] ?? ucfirst($lang);
-        }
+        $remembered = $this->resolveRememberedLanguage($mobile, $existingUser);
 
-        $langSelected = $lang !== 'en' || ($existingUser && $existingUser->whatsapp_language === 'en') || $forceNewOnboarding;
-        $initialStep = $langSelected ? 'owner_name' : 'language';
+        if ($explicitLang !== null && $explicitLang !== '') {
+            $lang = $explicitLang;
+            $langLabel = $explicitLangLabel ?: (Tr::LABELS[$lang] ?? ucfirst($lang));
+            $langSelected = true;
+        } elseif ($remembered !== null) {
+            $lang = $remembered['code'];
+            $langLabel = $remembered['label'];
+            $langSelected = true;
+        } else {
+            $lang = 'en';
+            $langLabel = 'English';
+            $langSelected = false;
+        }
 
         if ($forceNewOnboarding && $existingUser && ! empty($existingUser->name)) {
             $data['owner_name'] = $existingUser->name;
-            $initialStep = $langSelected ? 'turf_name' : 'language';
         }
+
+        $initialStep = ! $langSelected
+            ? 'language'
+            : (! empty($data['owner_name']) ? 'turf_name' : 'owner_name');
 
         return WhatsappOnboardingSession::create([
             'mobile' => $mobile,

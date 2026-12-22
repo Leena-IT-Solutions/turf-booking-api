@@ -225,7 +225,7 @@ new #[Layout('layouts.app')] class extends Component
             <div>
                 <x-input-label for="inviteLanguage" value="Initial Language" />
                 <select wire:model="inviteLanguage" id="inviteLanguage" name="language" class="mt-1 block w-full rounded-xl border-gray-300 text-sm">
-                    <option value="">🌐 Ask Owner to Choose Language</option>
+                    <option value="">🌐 Auto (Ask First Time Only · Remembered)</option>
                     @foreach($languages as $code => $label)
                         <option value="{{ $code }}">{{ $label }}</option>
                     @endforeach
