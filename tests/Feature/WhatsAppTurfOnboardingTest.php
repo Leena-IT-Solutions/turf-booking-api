@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Models\WhatsappOnboardingSession;
 use App\Services\NotificationService;
 use App\Services\TurfOnboardingProgress;
+use App\Services\WhatsAppTurfOnboardingService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -562,6 +563,25 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $adminSession->refresh();
         $this->assertSame('update_menu', $adminSession->step);
         $this->assertSame($webTurf->id, $adminSession->turf_id);
+
+        // --- PART E: Cold lead outside 24h window automatically dispatches Approved Meta Template instead of hitting #131047 ---
+        $svc = app(WhatsAppTurfOnboardingService::class);
+        $this->assertFalse($svc->hasOpen24HourWindow('9594781364'));
+        $coldInvite = $svc->startOrInvite('9594781364', 'Cold Facebook Lead', null, false);
+        $this->assertTrue($coldInvite['ok']);
+        $this->assertSame('template', $coldInvite['mode']);
+
+        $coldSession = WhatsappOnboardingSession::where('mobile', '9594781364')->firstOrFail();
+        $nudgeCold = $svc->nudgeOrReopenSession($coldSession);
+        $this->assertTrue($nudgeCold['ok']);
+        $this->assertSame('template', $nudgeCold['mode']);
+
+        // Once the customer replies on WhatsApp, the 24h window opens and nudges send interactive prompts directly
+        $this->sendWaWebhook('919594781364', ['type' => 'text', 'text' => ['body' => 'Hi']], 'Cold Facebook Lead');
+        $this->assertTrue($svc->hasOpen24HourWindow('9594781364'));
+        $nudgeOpen = $svc->nudgeOrReopenSession($coldSession->fresh());
+        $this->assertTrue($nudgeOpen['ok']);
+        $this->assertSame('interactive', $nudgeOpen['mode']);
     }
 
     protected function sendWaWebhook(string $from, array $messagePart, string $profileName = 'Turf Partner'): void

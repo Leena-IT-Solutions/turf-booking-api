@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\SaasSetting;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -11,9 +12,13 @@ use Illuminate\Support\Str;
 class WhatsAppService
 {
     protected string $token;
+
     protected string $phoneNumberId;
+
     protected string $wabaId;
+
     protected string $templateName;
+
     protected string $onboardingTemplateName;
 
     public function __construct()
@@ -23,7 +28,7 @@ class WhatsAppService
         $this->phoneNumberId = trim((string) ($setting?->whatsapp_phone_number_id ?? env('WHATSAPP_PHONE_NUMBER_ID', '')));
         $this->wabaId = trim((string) ($setting?->whatsapp_business_account_id ?? env('WHATSAPP_BUSINESS_ACCOUNT_ID', '')));
         $this->templateName = trim((string) ($setting?->whatsapp_otp_template ?: (env('WHATSAPP_OTP_TEMPLATE') ?: 'otp_turf_booking')));
-        $this->onboardingTemplateName = trim((string) ($setting?->whatsapp_onboarding_template ?: env('WHATSAPP_ONBOARDING_TEMPLATE', '')));
+        $this->onboardingTemplateName = trim((string) ($setting?->whatsapp_onboarding_template ?: (env('WHATSAPP_ONBOARDING_TEMPLATE') ?: 'turf_partner_welcome')));
     }
 
     public function isConfigured(): bool
@@ -163,6 +168,87 @@ class WhatsAppService
     }
 
     /**
+     * Auto-create a transactional UTILITY template (`turf_registration_confirm`) on the WABA.
+     *
+     * Unlike MARKETING templates (which Meta throttles per-recipient with Error #131049),
+     * UTILITY templates confirming a user-submitted registration request are exempt from #131049
+     * per-user marketing caps and cost ~85% less in India.
+     */
+    public function createUtilityOnboardingTemplateOnMeta(?string $customName = null): array
+    {
+        if (! $this->isConfigured()) {
+            return ['ok' => false, 'message' => 'Configure WhatsApp Phone Number ID and Access Token in Settings → Credentials first.'];
+        }
+
+        $wabaId = $this->resolveWabaId();
+        if ($wabaId === '') {
+            return [
+                'ok' => false,
+                'message' => 'Could not auto-detect your WhatsApp Business Account ID (WABA ID). Please paste your WABA ID in Settings → Credentials first.',
+            ];
+        }
+
+        $tplName = trim((string) ($customName ?: 'turf_registration_confirm'));
+
+        try {
+            $res = Http::withToken($this->token)
+                ->timeout(15)
+                ->post("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
+                    'name' => $tplName,
+                    'language' => 'en',
+                    'category' => 'UTILITY',
+                    'components' => [
+                        [
+                            'type' => 'HEADER',
+                            'format' => 'TEXT',
+                            'text' => 'Turf Registration Request',
+                        ],
+                        [
+                            'type' => 'BODY',
+                            'text' => "Hello {{1}}, we received your venue registration request on TurfBooking.\n\nPlease select an option below to confirm your venue details and complete your setup on WhatsApp.",
+                            'example' => [
+                                'body_text' => [['Rahul Patil']],
+                            ],
+                        ],
+                        [
+                            'type' => 'BUTTONS',
+                            'buttons' => [
+                                ['type' => 'QUICK_REPLY', 'text' => 'Onboard My Turf'],
+                                ['type' => 'QUICK_REPLY', 'text' => 'Main Menu'],
+                            ],
+                        ],
+                    ],
+                ]);
+
+            if ($res->successful()) {
+                $status = (string) $res->json('status', 'PENDING');
+                $category = (string) $res->json('category', 'UTILITY');
+                SaasSetting::first()?->update(['whatsapp_onboarding_template' => $tplName]);
+                $this->onboardingTemplateName = $tplName;
+
+                return [
+                    'ok' => true,
+                    'status' => $status,
+                    'category' => $category,
+                    'message' => "UTILITY Template '{$tplName}' created on WABA {$wabaId} (Status: {$status}, Category: {$category})! While PENDING (1–2 min), invites automatically fall back to 'turf_partner_welcome', and switch to '{$tplName}' (exempt from #131049) the moment Meta marks it APPROVED.",
+                ];
+            }
+
+            $err = $res->json('error.error_user_msg') ?: ($res->json('error.message') ?: $res->body());
+
+            return [
+                'ok' => false,
+                'message' => "Meta Utility Template Error (WABA {$wabaId}): {$err}",
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'message' => 'Exception creating utility template: '.$e->getMessage(),
+            ];
+        }
+    }
+
+    /**
      * Check live Meta WhatsApp Cloud API sender phone details and onboarding template approval status.
      */
     public function diagnose(): array
@@ -263,7 +349,8 @@ class WhatsAppService
                         $tName = (string) ($t['name'] ?? '');
                         $tStat = (string) ($t['status'] ?? '');
                         $tLang = (string) ($t['language'] ?? '');
-                        $allTemplatesSummary[] = "{$tName} [{$tLang} · {$tStat}]";
+                        $tCat = (string) ($t['category'] ?? '');
+                        $allTemplatesSummary[] = "{$tName} [{$tLang} · {$tStat}".($tCat !== '' ? " · {$tCat}" : '').']';
 
                         if ($this->onboardingTemplateName !== '' && $tName === $this->onboardingTemplateName) {
                             $targetFound = true;
@@ -286,8 +373,8 @@ class WhatsAppService
                 $templateStatus = 'Add your WABA ID in Settings → Credentials to inspect templates.';
             }
 
-            $lastInbound = \Illuminate\Support\Facades\Cache::get('whatsapp_last_inbound_webhook_at');
-            $lastHit = \Illuminate\Support\Facades\Cache::get('whatsapp_last_webhook_hit_at');
+            $lastInbound = Cache::get('whatsapp_last_inbound_webhook_at');
+            $lastHit = Cache::get('whatsapp_last_webhook_hit_at');
             $activeCallback = (string) ($webhookConfig['phone_number'] ?? $webhookConfig['waba'] ?? $webhookConfig['application'] ?? 'NONE CONFIGURED ON META');
 
             return [
@@ -542,6 +629,7 @@ class WhatsAppService
         }
 
         // If WABA is known, check the exact approved language code on Meta first so we don't miss en_IN / en_US / en_GB / mr / hi
+        // Also seamlessly fall back to 'turf_partner_welcome' if a newly created utility template is still PENDING Meta review!
         $exactApprovedLangs = [];
         $wabaId = $this->wabaId;
         if ($wabaId !== '') {
@@ -550,10 +638,28 @@ class WhatsAppService
                     'name' => $templateName,
                     'fields' => 'name,status,language',
                 ]);
+                $sawNonApprovedTarget = false;
                 if ($tCheck->successful()) {
                     foreach ((array) $tCheck->json('data', []) as $row) {
                         if (($row['status'] ?? '') === 'APPROVED' && ! empty($row['language'])) {
                             $exactApprovedLangs[] = (string) $row['language'];
+                        } elseif (! empty($row['status'])) {
+                            $sawNonApprovedTarget = true;
+                        }
+                    }
+                }
+
+                if (empty($exactApprovedLangs) && $sawNonApprovedTarget && $templateName !== 'turf_partner_welcome') {
+                    $fbCheck = Http::withToken($this->token)->timeout(8)->get("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
+                        'name' => 'turf_partner_welcome',
+                        'fields' => 'name,status,language',
+                    ]);
+                    if ($fbCheck->successful()) {
+                        foreach ((array) $fbCheck->json('data', []) as $row) {
+                            if (($row['status'] ?? '') === 'APPROVED' && ! empty($row['language'])) {
+                                $templateName = 'turf_partner_welcome';
+                                $exactApprovedLangs[] = (string) $row['language'];
+                            }
                         }
                     }
                 }
@@ -586,7 +692,12 @@ class WhatsAppService
 
                     $res = Http::withToken($this->token)->timeout(12)->post($this->endpoint(), $payload);
                     if ($res->successful()) {
-                        return ['ok' => true, 'message_id' => $res->json('messages.0.id'), 'language' => $langCode];
+                        return [
+                            'ok' => true,
+                            'message_id' => $res->json('messages.0.id'),
+                            'language' => $langCode,
+                            'template_used' => $templateName,
+                        ];
                     }
                     $errCode = (int) $res->json('error.code', 0);
                     $lastErr = $res->json('error.message') ?: $res->body();

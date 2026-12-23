@@ -81,8 +81,14 @@ class WhatsAppTurfOnboardingService
             ];
         }
 
-        // When initiating cold outreach outside 24h window, try approved Meta Template first if requested/configured
-        $tplName = trim((string) ($overrideTemplateName ?: $this->whatsapp->getOnboardingTemplateName()));
+        // Meta blocks all non-template messages outside the 24-hour customer reply window with #131047.
+        // Whenever the 24-hour window is NOT open for this phone number, automatically send an Approved Meta Template first!
+        $tplName = trim((string) ($overrideTemplateName ?: ($this->whatsapp->getOnboardingTemplateName() ?: 'turf_partner_welcome')));
+        $windowOpen = $this->hasOpen24HourWindow($mobile);
+        if (! $windowOpen && $tplName !== '') {
+            $useTemplateFirst = true;
+        }
+
         $templateError = null;
         if ($useTemplateFirst) {
             if ($tplName === '') {
@@ -97,14 +103,15 @@ class WhatsAppTurfOnboardingService
             $displayName = $session->getData('suggested_name') ?: 'Partner';
             $tplRes = $this->whatsapp->sendTemplate($mobile, $tplName, [$displayName], $session->language ?: 'en');
             if (! empty($tplRes['ok'])) {
-                $session->appendMessage('out', "[Template: {$tplName}] Sent onboarding invite to {$displayName} (wamid: ".($tplRes['message_id'] ?? 'n/a').')', 'template');
+                $usedTpl = (string) ($tplRes['template_used'] ?? $tplName);
+                $session->appendMessage('out', "[Template: {$usedTpl}] Sent onboarding invite to {$displayName} (wamid: ".($tplRes['message_id'] ?? 'n/a').')', 'template');
 
                 return [
                     'ok' => true,
                     'session_id' => $session->id,
                     'mode' => 'template',
                     'message_id' => $tplRes['message_id'] ?? null,
-                    'message' => "Approved Meta Template '{$tplName}' dispatched to +91 {$mobile}!",
+                    'message' => "Approved Meta Template '{$usedTpl}' dispatched to +91 {$mobile}!",
                 ];
             }
 
@@ -181,6 +188,10 @@ class WhatsAppTurfOnboardingService
             $session->language_selected = false;
             $session->save();
 
+            if (! $this->hasOpen24HourWindow($mobile)) {
+                return $this->nudgeOrReopenSession($session);
+            }
+
             $res = $this->promptLanguagePicker($session);
         } else {
             $session->language = $remembered['code'];
@@ -188,6 +199,10 @@ class WhatsAppTurfOnboardingService
             $session->language_selected = true;
             $session->step = $targetStep;
             $session->save();
+
+            if (! $this->hasOpen24HourWindow($mobile)) {
+                return $this->nudgeOrReopenSession($session);
+            }
 
             $res = $this->sendPromptForCurrentStep($session);
         }
@@ -198,6 +213,89 @@ class WhatsAppTurfOnboardingService
             'message' => ! empty($res['ok'])
                 ? "Sent WhatsApp Turf Update Menu to +91 {$mobile}."
                 : ('Failed to send Update Menu: '.($res['error'] ?? 'Unknown error')),
+        ];
+    }
+
+    /**
+     * Check whether this 10-digit mobile has sent at least one inbound WhatsApp reply within the last 24 hours.
+     * When false, Meta rejects all free-form / interactive messages with Error #131047, so an Approved Template must be used.
+     */
+    public function hasOpen24HourWindow(string $rawMobile): bool
+    {
+        $mobile = WhatsAppService::normalizeTenDigit($rawMobile);
+        if (strlen($mobile) < 10) {
+            return false;
+        }
+
+        $cutoffDt = now()->subHours(23)->subMinutes(55);
+        $cutoffTs = $cutoffDt->timestamp;
+
+        $recentSessions = WhatsappOnboardingSession::where('mobile', $mobile)
+            ->where('updated_at', '>=', $cutoffDt)
+            ->get(['messages_log', 'last_interaction_at']);
+
+        foreach ($recentSessions as $sess) {
+            foreach (array_reverse((array) ($sess->messages_log ?? [])) as $entry) {
+                if (($entry['dir'] ?? '') !== 'in') {
+                    continue;
+                }
+
+                if (isset($entry['ts'])) {
+                    if ((int) $entry['ts'] >= $cutoffTs) {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if ($sess->last_interaction_at && $sess->last_interaction_at->greaterThanOrEqualTo($cutoffDt)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Nudge an active session safely: sends the interactive step prompt if inside the 24-hour customer reply window,
+     * or dispatches an Approved Meta Template if outside the 24-hour window so Meta never rejects with #131047.
+     */
+    public function nudgeOrReopenSession(WhatsappOnboardingSession $session): array
+    {
+        if ($this->hasOpen24HourWindow($session->mobile)) {
+            $res = (! $session->language_selected || $session->step === 'language')
+                ? $this->promptLanguagePicker($session)
+                : $this->sendPromptForCurrentStep($session);
+
+            return [
+                'ok' => ! empty($res['ok']),
+                'mode' => 'interactive',
+                'message' => ! empty($res['ok'])
+                    ? "Re-sent current step ({$session->step}) prompt in {$session->language_label} to +91 {$session->mobile}."
+                    : ('Failed to send prompt: '.($res['error'] ?? 'Unknown error')),
+            ];
+        }
+
+        $tplName = trim((string) ($this->whatsapp->getOnboardingTemplateName() ?: 'turf_partner_welcome'));
+        $displayName = $session->getData('owner_name') ?: ($session->getData('suggested_name') ?: ($session->profile_name ?: 'Partner'));
+        $tplRes = $this->whatsapp->sendTemplate($session->mobile, $tplName, [$displayName], $session->language ?: 'en');
+
+        if (! empty($tplRes['ok'])) {
+            $usedTpl = (string) ($tplRes['template_used'] ?? $tplName);
+            $session->appendMessage('out', "[Template: {$usedTpl}] Sent re-engagement template to {$displayName} (wamid: ".($tplRes['message_id'] ?? 'n/a').')', 'template');
+
+            return [
+                'ok' => true,
+                'mode' => 'template',
+                'message' => "Customer +91 {$session->mobile} has not replied within 24h — sent Approved Meta Template '{$usedTpl}' to open the 24-hour WhatsApp window!",
+            ];
+        }
+
+        return [
+            'ok' => false,
+            'mode' => 'template_failed',
+            'message' => "Meta rejected template '{$tplName}': ".($tplRes['error'] ?? 'Unknown error'),
         ];
     }
 
@@ -235,12 +333,32 @@ class WhatsAppTurfOnboardingService
                     if (($st['status'] ?? '') === 'failed') {
                         $recipient = WhatsAppService::normalizeTenDigit((string) ($st['recipient_id'] ?? ''));
                         $errObj = $st['errors'][0] ?? [];
-                        $code = $errObj['code'] ?? '';
+                        $code = (string) ($errObj['code'] ?? '');
                         $title = $errObj['title'] ?? 'Delivery failed';
                         $details = $errObj['error_data']['details'] ?? ($errObj['message'] ?? '');
                         if ($recipient !== '') {
                             $sess = WhatsappOnboardingSession::where('mobile', $recipient)->latest('id')->first();
-                            $sess?->appendMessage('out', "❌ Meta Delivery Failed (#{$code} {$title}): {$details}", 'error');
+                            $hint = match ($code) {
+                                '131047' => ' — Tip: Customer has not messaged within 24h; click "↻ Nudge" to send an Approved Meta Template.',
+                                '131049' => ' — Tip: Meta Per-User Marketing Cap blocked this MARKETING template for this user. Click "🛡️ Create Utility Template (Fixes #131049)" so invites send as a UTILITY template exempt from #131049!',
+                                default => '',
+                            };
+                            $sess?->appendMessage('out', "❌ Meta Delivery Failed (#{$code} {$title}): {$details}{$hint}", 'error');
+
+                            // If a MARKETING template hit #131049 and a UTILITY template ('turf_registration_confirm') is available, fall back once per 24h!
+                            if ($code === '131049' && $sess && Cache::add('wa_131049_util_retry_'.$recipient, true, now()->addHours(24))) {
+                                $lastOutBody = collect($sess->messages_log ?? [])
+                                    ->reverse()
+                                    ->first(fn ($m) => ($m['type'] ?? '') === 'template')['body'] ?? '';
+
+                                if (! str_contains((string) $lastOutBody, 'turf_registration_confirm')) {
+                                    $displayName = $sess->getData('owner_name') ?: ($sess->getData('suggested_name') ?: ($sess->profile_name ?: 'Partner'));
+                                    $fbRes = $this->whatsapp->sendTemplate($recipient, 'turf_registration_confirm', [$displayName], 'en');
+                                    if (! empty($fbRes['ok']) && ($fbRes['template_used'] ?? '') === 'turf_registration_confirm') {
+                                        $sess->appendMessage('out', '[Template: turf_registration_confirm] Auto-retried via UTILITY template after #131049 marketing cap (wamid: '.($fbRes['message_id'] ?? 'n/a').')', 'template');
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1297,6 +1415,10 @@ class WhatsAppTurfOnboardingService
 
         $sent = 0;
         foreach ($sessions as $session) {
+            if (! $this->hasOpen24HourWindow($session->mobile)) {
+                continue;
+            }
+
             $msg = Tr::text('idle_nudge', $session->language, [
                 'name' => $session->getData('owner_name', $session->profile_name ?: 'Partner'),
                 'turf' => $session->getData('turf_name', 'your turf'),

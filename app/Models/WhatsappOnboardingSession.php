@@ -78,6 +78,7 @@ class WhatsappOnboardingSession extends Model
             'type' => $type,
             'body' => mb_strimwidth($body, 0, 1200, '…'),
             'at' => now()->timezone('Asia/Kolkata')->format('d M, h:i A'),
+            'ts' => now()->timestamp,
         ];
 
         $this->messages_log = array_slice($logs, -50);

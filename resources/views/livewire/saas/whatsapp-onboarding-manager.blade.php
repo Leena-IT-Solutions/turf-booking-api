@@ -20,7 +20,7 @@ new #[Layout('layouts.app')] class extends Component
     public string $inviteMobile = '';
     public string $inviteName = '';
     public string $inviteLanguage = '';
-    public bool $useTemplateFirst = false;
+    public bool $useTemplateFirst = true;
     public ?array $inviteFeedback = null;
     public ?array $waDiagnostics = null;
 
@@ -30,10 +30,7 @@ new #[Layout('layouts.app')] class extends Component
 
     public function mount(): void
     {
-        $setting = SaasSetting::first();
-        if (! empty($setting?->whatsapp_onboarding_template)) {
-            $this->useTemplateFirst = true;
-        }
+        $this->useTemplateFirst = true;
     }
 
     public function runDiagnostics(WhatsAppService $wa): void
@@ -44,6 +41,13 @@ new #[Layout('layouts.app')] class extends Component
     public function autoCreateMetaTemplate(WhatsAppService $wa): void
     {
         $res = $wa->createOnboardingTemplateOnMeta('turf_partner_welcome');
+        $this->inviteFeedback = $res;
+        $this->waDiagnostics = $wa->diagnose();
+    }
+
+    public function autoCreateUtilityTemplate(WhatsAppService $wa): void
+    {
+        $res = $wa->createUtilityOnboardingTemplateOnMeta('turf_registration_confirm');
         $this->inviteFeedback = $res;
         $this->waDiagnostics = $wa->diagnose();
     }
@@ -94,13 +98,7 @@ new #[Layout('layouts.app')] class extends Component
     public function resendPrompt(int $sessionId, WhatsAppTurfOnboardingService $service): void
     {
         $session = WhatsappOnboardingSession::findOrFail($sessionId);
-        $res = $service->sendPromptForCurrentStep($session);
-        $this->inviteFeedback = [
-            'ok' => ! empty($res['ok']),
-            'message' => ! empty($res['ok'])
-                ? "Re-sent current step ({$session->step}) prompt in {$session->language_label} to {$session->mobile}."
-                : ('Failed to send prompt: '.($res['error'] ?? 'Unknown error')),
-        ];
+        $this->inviteFeedback = $service->nudgeOrReopenSession($session);
     }
 
     public function sendUpdateMenu(int $sessionId, WhatsAppTurfOnboardingService $service): void
@@ -164,9 +162,14 @@ new #[Layout('layouts.app')] class extends Component
                 <span wire:loading.remove wire:target="runDiagnostics">🔍 Diagnose WhatsApp API &amp; Template</span>
                 <span wire:loading wire:target="runDiagnostics">Checking Meta API…</span>
             </button>
+            <button type="button" wire:click="autoCreateUtilityTemplate" wire:loading.attr="disabled"
+                    class="rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 px-3 py-1.5 text-teal-800">
+                <span wire:loading.remove wire:target="autoCreateUtilityTemplate">🛡️ Create Utility Template (Fixes #131049)</span>
+                <span wire:loading wire:target="autoCreateUtilityTemplate">Creating Utility Template…</span>
+            </button>
             <button type="button" wire:click="autoCreateMetaTemplate" wire:loading.attr="disabled"
                     class="rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 px-3 py-1.5 text-emerald-700">
-                <span wire:loading.remove wire:target="autoCreateMetaTemplate">⚡ Auto-Create Template on Meta</span>
+                <span wire:loading.remove wire:target="autoCreateMetaTemplate">⚡ Auto-Create Marketing Template</span>
                 <span wire:loading wire:target="autoCreateMetaTemplate">Creating on Meta…</span>
             </button>
             <span class="rounded-xl bg-gray-100 px-3 py-1.5 text-gray-700">Total: {{ $stats['total'] }}</span>
@@ -272,12 +275,12 @@ new #[Layout('layouts.app')] class extends Component
             <table class="w-full text-left text-xs">
                 <thead class="bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-500">
                     <tr>
-                        <th class="py-3 px-4 rounded-s-xl">Owner / Mobile</th>
-                        <th class="py-3 px-4">Language</th>
-                        <th class="py-3 px-4">Current Step</th>
-                        <th class="py-3 px-4">Turf Created</th>
-                        <th class="py-3 px-4">Last Activity</th>
-                        <th class="py-3 px-4 text-end rounded-e-xl">Actions</th>
+                        <th scope="col" class="py-3 px-4 rounded-s-xl">Owner / Mobile</th>
+                        <th scope="col" class="py-3 px-4">Language</th>
+                        <th scope="col" class="py-3 px-4">Current Step</th>
+                        <th scope="col" class="py-3 px-4">Turf Created</th>
+                        <th scope="col" class="py-3 px-4">Last Activity</th>
+                        <th scope="col" class="py-3 px-4 text-end rounded-e-xl">Actions</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
@@ -315,17 +318,20 @@ new #[Layout('layouts.app')] class extends Component
                             </td>
                             <td class="py-3.5 px-4 text-end space-x-1">
                                 <button type="button" wire:click="openTranscript({{ $s->id }})"
+                                        aria-label="View Chat ({{ count($s->messages_log ?? []) }}) for +91 {{ $s->mobile }}"
                                         class="rounded-lg bg-gray-100 hover:bg-gray-200 px-2.5 py-1.5 text-[11px] font-bold text-gray-700">
                                     💬 View Chat ({{ count($s->messages_log ?? []) }})
                                 </button>
                                 @if($s->turf_id)
                                     <button type="button" wire:click="sendUpdateMenu({{ $s->id }})"
+                                            aria-label="Update Menu for +91 {{ $s->mobile }}"
                                             class="rounded-lg bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 text-[11px] font-bold text-indigo-700">
                                         ✏️ Update Menu
                                     </button>
                                 @endif
                                 @if($s->status === 'active')
                                     <button type="button" wire:click="resendPrompt({{ $s->id }})"
+                                            aria-label="Nudge +91 {{ $s->mobile }}"
                                             class="rounded-lg bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1.5 text-[11px] font-bold text-emerald-700">
                                         ↻ Nudge
                                     </button>
