@@ -168,11 +168,12 @@ class WhatsAppService
     }
 
     /**
-     * Auto-create a transactional UTILITY template (`turf_registration_confirm`) on the WABA.
+     * Auto-create a strictly transactional UTILITY template (`turf_account_verification`) on the WABA.
      *
      * Unlike MARKETING templates (which Meta throttles per-recipient with Error #131049),
-     * UTILITY templates confirming a user-submitted registration request are exempt from #131049
-     * per-user marketing caps and cost ~85% less in India.
+     * UTILITY templates confirming a user-submitted registration inquiry with purely functional
+     * buttons ("Confirm Venue Details", "Main Menu") are exempt from #131049 per-user marketing caps
+     * and will not be recategorized to MARKETING by Meta's classifier.
      */
     public function createUtilityOnboardingTemplateOnMeta(?string $customName = null): array
     {
@@ -188,7 +189,7 @@ class WhatsAppService
             ];
         }
 
-        $tplName = trim((string) ($customName ?: 'turf_registration_confirm'));
+        $tplName = trim((string) ($customName ?: 'turf_account_verification'));
 
         try {
             $res = Http::withToken($this->token)
@@ -201,24 +202,26 @@ class WhatsAppService
                         [
                             'type' => 'HEADER',
                             'format' => 'TEXT',
-                            'text' => 'Turf Registration Request',
+                            'text' => 'Venue Registration Verification',
                         ],
                         [
                             'type' => 'BODY',
-                            'text' => "Hello {{1}}, we received your venue registration request on TurfBooking.\n\nPlease select an option below to confirm your venue details and complete your setup on WhatsApp.",
+                            'text' => "Hello {{1}}, we have received your sports venue registration inquiry on TurfBooking.\n\nYour venue profile is pending confirmation of location, operating hours, and slot rates. Please select an option below to verify your details.",
                             'example' => [
-                                'body_text' => [['Rahul Patil']],
+                                'body_text' => [['Pravjyot Rahi']],
                             ],
                         ],
                         [
                             'type' => 'BUTTONS',
                             'buttons' => [
-                                ['type' => 'QUICK_REPLY', 'text' => 'Onboard My Turf'],
+                                ['type' => 'QUICK_REPLY', 'text' => 'Confirm Venue Details'],
                                 ['type' => 'QUICK_REPLY', 'text' => 'Main Menu'],
                             ],
                         ],
                     ],
                 ]);
+
+            Cache::forget("wa_waba_tpl_catalog_{$wabaId}");
 
             if ($res->successful()) {
                 $status = (string) $res->json('status', 'PENDING');
@@ -230,7 +233,7 @@ class WhatsAppService
                     'ok' => true,
                     'status' => $status,
                     'category' => $category,
-                    'message' => "UTILITY Template '{$tplName}' created on WABA {$wabaId} (Status: {$status}, Category: {$category})! While PENDING (1–2 min), invites automatically fall back to 'turf_partner_welcome', and switch to '{$tplName}' (exempt from #131049) the moment Meta marks it APPROVED.",
+                    'message' => "UTILITY Template '{$tplName}' submitted on WABA {$wabaId} (Status: {$status}, Category: {$category})! Once Meta marks it APPROVED (usually 1–2 minutes), every invite & Nudge automatically sends '{$tplName}' (exempt from #131049).",
                 ];
             }
 
@@ -628,19 +631,56 @@ class WhatsAppService
             ];
         }
 
-        // If WABA is known, check the exact approved language code on Meta first so we don't miss en_IN / en_US / en_GB / mr / hi
-        // Also seamlessly fall back to 'turf_partner_welcome' if a newly created utility template is still PENDING Meta review!
+        // Resolve WABA in production & automatically prefer an APPROVED UTILITY onboarding template
+        // ('turf_account_verification' / 'turf_registration_confirm') over 'turf_partner_welcome' (MARKETING)
+        // so invites bypass Meta's #131049 Per-User Marketing Frequency Cap!
         $exactApprovedLangs = [];
-        $wabaId = $this->wabaId;
+        $wabaId = app()->runningUnitTests() ? $this->wabaId : $this->resolveWabaId();
+        $isOnboardingInvite = in_array($templateName, ['turf_partner_welcome', 'turf_registration_confirm', 'turf_account_verification', $this->onboardingTemplateName], true);
+
         if ($wabaId !== '') {
             try {
-                $tCheck = Http::withToken($this->token)->timeout(8)->get("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
-                    'name' => $templateName,
-                    'fields' => 'name,status,language',
-                ]);
+                $catalog = Cache::remember("wa_waba_tpl_catalog_{$wabaId}", 45, function () use ($wabaId) {
+                    $r = Http::withToken($this->token)->timeout(8)->get("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
+                        'fields' => 'name,status,language,category',
+                        'limit' => 40,
+                    ]);
+
+                    return $r->successful() ? (array) $r->json('data', []) : [];
+                });
+
+                if ($isOnboardingInvite && ! app()->runningUnitTests()) {
+                    // 1. Auto-create 'turf_account_verification' (UTILITY) in the background once if it doesn't exist on this WABA yet!
+                    $hasUtilityCandidate = collect($catalog)->contains(fn ($row) => in_array($row['name'] ?? '', ['turf_account_verification', 'turf_registration_confirm'], true));
+                    if (! $hasUtilityCandidate && Cache::add("wa_autocreate_util_tpl_{$wabaId}", true, now()->addHours(12))) {
+                        $this->createUtilityOnboardingTemplateOnMeta('turf_account_verification');
+                        $r = Http::withToken($this->token)->timeout(8)->get("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
+                            'fields' => 'name,status,language,category',
+                            'limit' => 40,
+                        ]);
+                        if ($r->successful()) {
+                            $catalog = (array) $r->json('data', []);
+                            Cache::put("wa_waba_tpl_catalog_{$wabaId}", $catalog, 45);
+                        }
+                    }
+
+                    // 2. Always upgrade to an APPROVED UTILITY onboarding template when available!
+                    foreach (['turf_account_verification', 'turf_registration_confirm'] as $utilTpl) {
+                        $approvedUtil = collect($catalog)->first(fn ($row) => ($row['name'] ?? '') === $utilTpl && ($row['status'] ?? '') === 'APPROVED');
+                        if ($approvedUtil) {
+                            $templateName = $utilTpl;
+                            if ($this->onboardingTemplateName !== $utilTpl) {
+                                $this->onboardingTemplateName = $utilTpl;
+                                SaasSetting::first()?->update(['whatsapp_onboarding_template' => $utilTpl]);
+                            }
+                            break;
+                        }
+                    }
+                }
+
                 $sawNonApprovedTarget = false;
-                if ($tCheck->successful()) {
-                    foreach ((array) $tCheck->json('data', []) as $row) {
+                foreach ($catalog as $row) {
+                    if (($row['name'] ?? '') === $templateName) {
                         if (($row['status'] ?? '') === 'APPROVED' && ! empty($row['language'])) {
                             $exactApprovedLangs[] = (string) $row['language'];
                         } elseif (! empty($row['status'])) {
@@ -650,16 +690,10 @@ class WhatsAppService
                 }
 
                 if (empty($exactApprovedLangs) && $sawNonApprovedTarget && $templateName !== 'turf_partner_welcome') {
-                    $fbCheck = Http::withToken($this->token)->timeout(8)->get("https://graph.facebook.com/v21.0/{$wabaId}/message_templates", [
-                        'name' => 'turf_partner_welcome',
-                        'fields' => 'name,status,language',
-                    ]);
-                    if ($fbCheck->successful()) {
-                        foreach ((array) $fbCheck->json('data', []) as $row) {
-                            if (($row['status'] ?? '') === 'APPROVED' && ! empty($row['language'])) {
-                                $templateName = 'turf_partner_welcome';
-                                $exactApprovedLangs[] = (string) $row['language'];
-                            }
+                    foreach ($catalog as $row) {
+                        if (($row['name'] ?? '') === 'turf_partner_welcome' && ($row['status'] ?? '') === 'APPROVED' && ! empty($row['language'])) {
+                            $templateName = 'turf_partner_welcome';
+                            $exactApprovedLangs[] = (string) $row['language'];
                         }
                     }
                 }

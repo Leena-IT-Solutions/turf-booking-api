@@ -576,9 +576,14 @@ class WhatsAppTurfOnboardingTest extends TestCase
         $this->assertTrue($nudgeCold['ok']);
         $this->assertSame('template', $nudgeCold['mode']);
 
-        // Once the customer replies on WhatsApp, the 24h window opens and nudges send interactive prompts directly
-        $this->sendWaWebhook('919594781364', ['type' => 'text', 'text' => ['body' => 'Hi']], 'Cold Facebook Lead');
+        // Once the customer replies on WhatsApp (e.g. tapping "Confirm Venue Details" on the UTILITY template),
+        // the 24h window opens, language is asked ONCE, and subsequent nudges send interactive prompts directly!
+        $this->sendWaWebhook('919594781364', [
+            'type' => 'button',
+            'button' => ['text' => 'Confirm Venue Details', 'payload' => 'Confirm Venue Details'],
+        ], 'Cold Facebook Lead');
         $this->assertTrue($svc->hasOpen24HourWindow('9594781364'));
+        $this->assertSame('language', $coldSession->fresh()->step);
         $nudgeOpen = $svc->nudgeOrReopenSession($coldSession->fresh());
         $this->assertTrue($nudgeOpen['ok']);
         $this->assertSame('interactive', $nudgeOpen['mode']);

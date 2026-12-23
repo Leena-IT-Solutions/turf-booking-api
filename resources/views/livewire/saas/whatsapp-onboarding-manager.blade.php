@@ -47,7 +47,7 @@ new #[Layout('layouts.app')] class extends Component
 
     public function autoCreateUtilityTemplate(WhatsAppService $wa): void
     {
-        $res = $wa->createUtilityOnboardingTemplateOnMeta('turf_registration_confirm');
+        $res = $wa->createUtilityOnboardingTemplateOnMeta('turf_account_verification');
         $this->inviteFeedback = $res;
         $this->waDiagnostics = $wa->diagnose();
     }
@@ -336,6 +336,12 @@ new #[Layout('layouts.app')] class extends Component
                                         ↻ Nudge
                                     </button>
                                 @endif
+                                <a href="https://wa.me/91{{ $s->mobile }}?text={{ urlencode('Hello ' . ($s->getData('owner_name') ?: ($s->profile_name ?: 'Partner')) . ', we received your turf listing inquiry on TurfBooking (https://turf.infoleena.com). Please reply Hi to our official WhatsApp setup number +91 80803 24209 (https://wa.me/918080324209?text=Hi) to complete your turf onboarding in 2 minutes!') }}"
+                                   target="_blank" rel="noopener noreferrer"
+                                   aria-label="Direct WA chat with +91 {{ $s->mobile }}"
+                                   class="inline-block rounded-lg border border-gray-200 bg-white hover:bg-gray-50 px-2.5 py-1.5 text-[11px] font-bold text-gray-700">
+                                    ↗ Direct WA
+                                </a>
                             </td>
                         </tr>
                     @empty

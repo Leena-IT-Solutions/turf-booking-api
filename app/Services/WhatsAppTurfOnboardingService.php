@@ -83,6 +83,9 @@ class WhatsAppTurfOnboardingService
 
         // Meta blocks all non-template messages outside the 24-hour customer reply window with #131047.
         // Whenever the 24-hour window is NOT open for this phone number, automatically send an Approved Meta Template first!
+        if ($overrideTemplateName === 'turf_partner_welcome') {
+            $overrideTemplateName = null;
+        }
         $tplName = trim((string) ($overrideTemplateName ?: ($this->whatsapp->getOnboardingTemplateName() ?: 'turf_partner_welcome')));
         $windowOpen = $this->hasOpen24HourWindow($mobile);
         if (! $windowOpen && $tplName !== '') {
@@ -345,17 +348,18 @@ class WhatsAppTurfOnboardingService
                             };
                             $sess?->appendMessage('out', "❌ Meta Delivery Failed (#{$code} {$title}): {$details}{$hint}", 'error');
 
-                            // If a MARKETING template hit #131049 and a UTILITY template ('turf_registration_confirm') is available, fall back once per 24h!
+                            // If a MARKETING template hit #131049 and an APPROVED UTILITY template ('turf_account_verification') is available, fall back once per 24h!
                             if ($code === '131049' && $sess && Cache::add('wa_131049_util_retry_'.$recipient, true, now()->addHours(24))) {
                                 $lastOutBody = collect($sess->messages_log ?? [])
                                     ->reverse()
                                     ->first(fn ($m) => ($m['type'] ?? '') === 'template')['body'] ?? '';
 
-                                if (! str_contains((string) $lastOutBody, 'turf_registration_confirm')) {
+                                if (! str_contains((string) $lastOutBody, 'turf_account_verification') && ! str_contains((string) $lastOutBody, 'turf_registration_confirm')) {
                                     $displayName = $sess->getData('owner_name') ?: ($sess->getData('suggested_name') ?: ($sess->profile_name ?: 'Partner'));
-                                    $fbRes = $this->whatsapp->sendTemplate($recipient, 'turf_registration_confirm', [$displayName], 'en');
-                                    if (! empty($fbRes['ok']) && ($fbRes['template_used'] ?? '') === 'turf_registration_confirm') {
-                                        $sess->appendMessage('out', '[Template: turf_registration_confirm] Auto-retried via UTILITY template after #131049 marketing cap (wamid: '.($fbRes['message_id'] ?? 'n/a').')', 'template');
+                                    $fbRes = $this->whatsapp->sendTemplate($recipient, 'turf_account_verification', [$displayName], 'en');
+                                    if (! empty($fbRes['ok']) && in_array($fbRes['template_used'] ?? '', ['turf_account_verification', 'turf_registration_confirm'], true)) {
+                                        $usedUtil = (string) $fbRes['template_used'];
+                                        $sess->appendMessage('out', "[Template: {$usedUtil}] Auto-retried via UTILITY template after #131049 marketing cap (wamid: ".($fbRes['message_id'] ?? 'n/a').')', 'template');
                                     }
                                 }
                             }
@@ -433,7 +437,7 @@ class WhatsAppTurfOnboardingService
         if ($onlyIfActiveOrTrigger && (! $latestSession || $latestSession->status !== 'active') && $existingTurfs->isEmpty()) {
             $checkLower = mb_strtolower(trim($interactiveId.' '.$rawText));
             $isTrigger = false;
-            foreach (['turf', 'onboard', 'update', 'edit', 'manage', 'box cricket', 'start in english', 'हिन्दी में शुरू', 'मराठीत सुरू', 'टर्फ', 'ટર્ફ', 'lang_', 'edit_', 'cmd_'] as $kw) {
+            foreach (['turf', 'onboard', 'confirm venue details', 'main menu', 'update', 'edit', 'manage', 'box cricket', 'start in english', 'हिन्दी में शुरू', 'मराठीत सुरू', 'टर्फ', 'ટર્ફ', 'lang_', 'edit_', 'cmd_'] as $kw) {
                 if ($checkLower !== '' && str_contains($checkLower, $kw)) {
                     $isTrigger = true;
                     break;
@@ -2438,7 +2442,7 @@ class WhatsAppTurfOnboardingService
         return in_array($u, [
             '0', 'EXIT', 'QUIT', 'CANCEL', 'MENU', 'MAIN MENU', 'HOME', 'STOP', 'BACK', 'HELP',
             'LANG', 'LANGUAGE', 'CHANGE LANGUAGE', 'NEW', 'UPDATE', 'EDIT', 'MANAGE', 'RESTART', 'RESET',
-            'HI', 'HII', 'HELLO', 'HEY', 'START', 'ONBOARD', 'ONBOARD MY TURF', 'LIST MY TURF',
+            'HI', 'HII', 'HELLO', 'HEY', 'START', 'ONBOARD', 'ONBOARD MY TURF', 'CONFIRM VENUE DETAILS', 'LIST MY TURF',
             'START IN ENGLISH', 'हिन्दी में शुरू करें', 'मराठीत सुरू करा', 'नमस्कार', 'नमस्ते',
         ], true);
     }
