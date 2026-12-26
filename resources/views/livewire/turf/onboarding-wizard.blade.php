@@ -398,10 +398,10 @@ new #[Layout('layouts.app')] class extends Component
         }
 
         $this->validate([
-            'photoFiles.*' => 'required|image|max:2048',
+            'photoFiles.*' => 'required|image|max:10240',
         ], [
             'photoFiles.*.image' => 'Each uploaded file must be a valid image.',
-            'photoFiles.*.max' => 'Each photo must not exceed 2 MB.',
+            'photoFiles.*.max' => 'Each photo must not exceed 10 MB.',
         ]);
 
         $turf = Turf::manageable()->findOrFail($this->turfId);
@@ -771,7 +771,7 @@ new #[Layout('layouts.app')] class extends Component
 
             $this->validate([
                 'turfName' => 'required|string|max:150',
-                'turfType' => 'required|in:Synthetic,Hard,Other',
+                'turfType' => 'required|in:Synthetic,Mat,Natural,Indoor,Hard,Other',
                 'turfArea' => 'nullable|string|max:100',
                 'turfDescription' => 'nullable|string|max:1000',
                 'turfIsActive' => 'boolean',

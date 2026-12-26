@@ -1,5 +1,12 @@
 <?php
 
+use App\Http\Controllers\Api\BookingInvoiceController;
+use App\Http\Controllers\CommissionInvoiceController;
+use App\Http\Controllers\ReportController;
+use App\Http\Controllers\Saas\ImpersonationController;
+use App\Http\Controllers\TurfQrController;
+use App\Models\SaasSetting;
+use App\Models\SubscriptionPackage;
 use Illuminate\Support\Facades\Route;
 use Livewire\Volt\Volt;
 
@@ -7,12 +14,12 @@ Route::view('/', 'welcome');
 Route::view('/features', 'features')->name('features');
 Route::view('/how-it-works', 'how-it-works')->name('how-it-works');
 Route::get('/pricing', function () {
-    $packages = \App\Models\SubscriptionPackage::where('is_active', true)
+    $packages = SubscriptionPackage::where('is_active', true)
         ->orderBy('sort_order', 'asc')
         ->orderBy('monthly_amount', 'asc')
         ->get();
 
-    $saasSetting = \App\Models\SaasSetting::first();
+    $saasSetting = SaasSetting::first();
     $defaultCommission = $saasSetting ? (float) $saasSetting->commission_percentage : 7.00;
 
     return view('pricing', compact('packages', 'defaultCommission', 'saasSetting'));
@@ -33,15 +40,15 @@ Route::view('/return-policy', 'return-policy')->name('return-policy');
 Route::view('/shipping-policy', 'shipping-policy')->name('shipping-policy');
 
 // Public Turf QR Smart Deep-Link Landing Page & Well-Known App Link Verification
-Route::get('/t/{code}', [\App\Http\Controllers\TurfQrController::class, 'landing'])->name('turf.qr.landing');
-Route::get('/.well-known/assetlinks.json', [\App\Http\Controllers\TurfQrController::class, 'assetLinks'])->name('well-known.assetlinks');
-Route::get('/.well-known/apple-app-site-association', [\App\Http\Controllers\TurfQrController::class, 'appleAppSiteAssociation'])->name('well-known.aasa');
+Route::get('/t/{code}', [TurfQrController::class, 'landing'])->name('turf.qr.landing');
+Route::get('/.well-known/assetlinks.json', [TurfQrController::class, 'assetLinks'])->name('well-known.assetlinks');
+Route::get('/.well-known/apple-app-site-association', [TurfQrController::class, 'appleAppSiteAssociation'])->name('well-known.aasa');
 
 Route::get('dashboard', function () {
     return view('dashboard');
 })->middleware(['auth', 'verified'])->name('dashboard');
 
-Route::get('/bookings/{booking}/invoice', [\App\Http\Controllers\Api\BookingInvoiceController::class, 'show'])
+Route::get('/bookings/{booking}/invoice', [BookingInvoiceController::class, 'show'])
     ->middleware(['auth'])
     ->name('bookings.invoice');
 
@@ -133,16 +140,19 @@ Route::middleware(['auth'])->group(function () {
         ->middleware('role:saas-admin|marketing')
         ->name('saas.turfs');
 
-    Route::get('saas/turfs/{turf}/impersonate', [\App\Http\Controllers\Saas\ImpersonationController::class, 'impersonate'])
+    Route::get('saas/turfs/{turf}/impersonate', [ImpersonationController::class, 'impersonate'])
         ->middleware('role:saas-admin|marketing')
         ->name('saas.turfs.impersonate');
 
-    Route::get('saas/users/{user}/impersonate', [\App\Http\Controllers\Saas\ImpersonationController::class, 'impersonateUser'])
+    Route::get('saas/users/{user}/impersonate', [ImpersonationController::class, 'impersonateUser'])
         ->middleware('role:saas-admin|marketing')
         ->name('saas.users.impersonate');
 
-    Route::get('saas/impersonation/leave', [\App\Http\Controllers\Saas\ImpersonationController::class, 'leave'])
+    Route::get('saas/impersonation/leave', [ImpersonationController::class, 'leave'])
         ->name('saas.impersonation.leave');
+
+    Volt::route('partner/download-app', 'turf.partner-download-app')
+        ->name('partner.download-app');
 
     Volt::route('turf/dashboard', 'turf.dashboard-manager')
         ->middleware('role:turf-admin|manager|admin')
@@ -173,13 +183,13 @@ Route::middleware(['auth'])->group(function () {
         ->middleware('role:turf-admin|manager|admin')
         ->name('turf.qr-code');
 
-    Route::get('turf/qr-code/{turf}/download/png', [\App\Http\Controllers\TurfQrController::class, 'downloadPng'])
+    Route::get('turf/qr-code/{turf}/download/png', [TurfQrController::class, 'downloadPng'])
         ->middleware('role:turf-admin|manager|admin|saas-admin|marketing')
         ->name('turf.qr.download.png');
-    Route::get('turf/qr-code/{turf}/download/svg', [\App\Http\Controllers\TurfQrController::class, 'downloadSvg'])
+    Route::get('turf/qr-code/{turf}/download/svg', [TurfQrController::class, 'downloadSvg'])
         ->middleware('role:turf-admin|manager|admin|saas-admin|marketing')
         ->name('turf.qr.download.svg');
-    Route::get('turf/qr-code/{turf}/download/poster/{size?}', [\App\Http\Controllers\TurfQrController::class, 'downloadPoster'])
+    Route::get('turf/qr-code/{turf}/download/poster/{size?}', [TurfQrController::class, 'downloadPoster'])
         ->middleware('role:turf-admin|manager|admin|saas-admin|marketing')
         ->name('turf.qr.download.poster');
 
@@ -252,37 +262,37 @@ Route::middleware(['auth'])->group(function () {
     Volt::route('turf/reports/payouts', 'turf.reports-manager')
         ->middleware('role:turf-admin|manager|admin')
         ->name('turf.reports.payouts');
-    Route::get('/turf/reports/export-bookings', [\App\Http\Controllers\ReportController::class, 'exportBookings'])
+    Route::get('/turf/reports/export-bookings', [ReportController::class, 'exportBookings'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-bookings');
-    Route::get('/turf/reports/export-revenue', [\App\Http\Controllers\ReportController::class, 'exportRevenue'])
+    Route::get('/turf/reports/export-revenue', [ReportController::class, 'exportRevenue'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-revenue');
-    Route::get('/turf/reports/export-passbook', [\App\Http\Controllers\ReportController::class, 'exportWalletPassbook'])
+    Route::get('/turf/reports/export-passbook', [ReportController::class, 'exportWalletPassbook'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-passbook');
-    Route::get('/turf/reports/export-turf-earnings', [\App\Http\Controllers\ReportController::class, 'exportTurfEarningsBreakdown'])
+    Route::get('/turf/reports/export-turf-earnings', [ReportController::class, 'exportTurfEarningsBreakdown'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-turf-earnings');
-    Route::get('/turf/reports/export-gst', [\App\Http\Controllers\ReportController::class, 'exportTurfGstReport'])
+    Route::get('/turf/reports/export-gst', [ReportController::class, 'exportTurfGstReport'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-gst');
-    Route::get('/turf/reports/export-cancellations', [\App\Http\Controllers\ReportController::class, 'exportCancellationReport'])
+    Route::get('/turf/reports/export-cancellations', [ReportController::class, 'exportCancellationReport'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-cancellations');
-    Route::get('/turf/reports/export-commission-summary', [\App\Http\Controllers\ReportController::class, 'exportCommissionFeeSummary'])
+    Route::get('/turf/reports/export-commission-summary', [ReportController::class, 'exportCommissionFeeSummary'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-commission-summary');
-    Route::get('/turf/reports/export-payouts', [\App\Http\Controllers\ReportController::class, 'exportPayoutHistory'])
+    Route::get('/turf/reports/export-payouts', [ReportController::class, 'exportPayoutHistory'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('reports.export-payouts');
-    Route::get('/turf/bookings/{booking}/invoice', [\App\Http\Controllers\Api\BookingInvoiceController::class, 'show'])
+    Route::get('/turf/bookings/{booking}/invoice', [BookingInvoiceController::class, 'show'])
         ->middleware('role:turf-admin|manager|admin')
         ->name('turf.bookings.invoice');
-    Route::get('/commission-invoices/{invoice}/download', [\App\Http\Controllers\CommissionInvoiceController::class, 'download'])
+    Route::get('/commission-invoices/{invoice}/download', [CommissionInvoiceController::class, 'download'])
         ->middleware('role:turf-admin|manager|admin|saas-admin')
         ->name('commission-invoices.download');
-    Route::post('/saas/commission-invoices/generate', [\App\Http\Controllers\CommissionInvoiceController::class, 'generate'])
+    Route::post('/saas/commission-invoices/generate', [CommissionInvoiceController::class, 'generate'])
         ->middleware('role:saas-admin')
         ->name('saas.commission-invoices.generate');
 });
@@ -290,7 +300,7 @@ Route::middleware(['auth'])->group(function () {
 // Signed public download route for booking invoice (30-minute validity window)
 // Note: This link carries booking/customer PII for its 30-minute window if forwarded elsewhere.
 // This is an accepted, deliberate tradeoff for the "open in browser" convenience use case.
-Route::get('/bookings/{booking}/invoice/download', [\App\Http\Controllers\Api\BookingInvoiceController::class, 'download'])
+Route::get('/bookings/{booking}/invoice/download', [BookingInvoiceController::class, 'download'])
     ->name('booking.invoice.download')
     ->middleware('signed');
 

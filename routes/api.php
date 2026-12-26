@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BookingController;
 use App\Http\Controllers\Api\BookingInvoiceController;
 use App\Http\Controllers\Api\BookingRescheduleController;
+use App\Http\Controllers\Api\PartnerTurfOnboardingController;
 use App\Http\Controllers\Api\RazorpayPayoutWebhookController;
 use App\Http\Controllers\Api\ReviewController;
 use App\Http\Controllers\Api\SliderImageController;
@@ -14,6 +15,8 @@ use App\Models\SaasSetting;
 use Illuminate\Support\Facades\Route;
 
 Route::post('/login', [AuthController::class, 'login']);
+Route::post('/login-whatsapp-otp', [AuthController::class, 'loginWithWhatsAppOtp'])->middleware('throttle:10,1');
+Route::post('/auth/exchange-handover', [AuthController::class, 'exchangeHandover'])->middleware('throttle:10,1');
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:5,1');
 Route::match(['get', 'post'], '/whatsapp/webhook', [WhatsAppWebhookController::class, 'handle']);
@@ -118,4 +121,15 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/user/device-token', [AuthController::class, 'storeDeviceToken']);
     Route::delete('/user/device-token', [AuthController::class, 'destroyDeviceToken']);
     Route::patch('/user/notification-preferences', [AuthController::class, 'updateNotificationPreferences']);
+
+    // Partner Mobile Turf Onboarding & Management Endpoints
+    Route::post('/partner/claim', [PartnerTurfOnboardingController::class, 'claimPartnerRole']);
+    Route::get('/partner/onboarding/catalog', [PartnerTurfOnboardingController::class, 'catalog']);
+    Route::get('/partner/turfs/{turf}', [PartnerTurfOnboardingController::class, 'show']);
+    Route::post('/partner/turfs/save-step', [PartnerTurfOnboardingController::class, 'saveStep']);
+    Route::post('/partner/turfs/{turf}/photos', [PartnerTurfOnboardingController::class, 'uploadPhotos']);
+    Route::delete('/partner/turfs/{turf}/photos/{photo}', [PartnerTurfOnboardingController::class, 'deletePhoto']);
+    Route::post('/partner/turfs/{turf}/photos/{photo}/cover', [PartnerTurfOnboardingController::class, 'setCoverPhoto']);
+    Route::post('/partner/turfs/{turf}/toggle-booking', [PartnerTurfOnboardingController::class, 'toggleBooking']);
+    Route::post('/partner/turfs/{turf}/submit', [PartnerTurfOnboardingController::class, 'submitForVerification']);
 });

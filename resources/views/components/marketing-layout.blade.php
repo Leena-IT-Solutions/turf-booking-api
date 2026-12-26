@@ -209,7 +209,7 @@
                 <div class="space-y-4">
                     <span class="block text-xs font-bold text-slate-955 uppercase tracking-widest">For Turf Owners</span>
                     <ul class="space-y-2 text-xs">
-                        <li><a href="{{ route('register') }}" class="text-slate-500 hover:text-emerald-600 transition">List Your Turf</a></li>
+                        <li><a href="{{ route('register', ['role' => 'owner']) }}" class="text-slate-500 hover:text-emerald-600 transition">List Your Turf</a></li>
                         <li><a href="{{ url('/features') }}" class="text-slate-500 hover:text-emerald-600 transition">Features</a></li>
                         <li><a href="{{ url('/pricing') }}" class="text-slate-500 hover:text-emerald-600 transition">Pricing</a></li>
                         <li><a href="{{ route('login') }}" class="text-slate-500 hover:text-emerald-600 transition">Owner Login</a></li>

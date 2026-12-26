@@ -27,7 +27,7 @@
                         Stop chasing players on WhatsApp and managing bookings on paper. TurfBooking gives you the automated software, slots scheduler, and payment integrations needed to boost occupancy and payouts.
                     </p>
                     <div class="flex flex-col sm:flex-row gap-4 pt-2">
-                        <a href="{{ route('register') }}" class="inline-flex items-center justify-center px-6 py-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-extrabold text-sm tracking-wide transition-all duration-300 shadow-lg shadow-emerald-500/15 hover:shadow-xl hover:shadow-emerald-500/25 hover:-translate-y-0.5">
+                        <a href="{{ route('register', ['role' => 'owner']) }}" class="inline-flex items-center justify-center px-6 py-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-white font-extrabold text-sm tracking-wide transition-all duration-300 shadow-lg shadow-emerald-500/15 hover:shadow-xl hover:shadow-emerald-500/25 hover:-translate-y-0.5">
                             Register Your Turf
                         </a>
                         <a href="#how-it-works" class="inline-flex items-center justify-center px-6 py-4 rounded-xl bg-white hover:bg-slate-100 text-slate-700 font-bold text-sm tracking-wide border border-slate-200 transition duration-150 shadow-sm">
@@ -368,7 +368,7 @@
                         </div>
 
                         <div class="pt-8">
-                            <a href="{{ route('register') }}" class="w-full inline-flex items-center justify-center py-3 bg-slate-100 text-slate-800 hover:bg-slate-200 font-bold rounded-xl text-xs uppercase tracking-wider transition">
+                            <a href="{{ route('register', ['role' => 'owner']) }}" class="w-full inline-flex items-center justify-center py-3 bg-slate-100 text-slate-800 hover:bg-slate-200 font-bold rounded-xl text-xs uppercase tracking-wider transition">
                                 Register Your Turf
                             </a>
                         </div>
@@ -424,7 +424,7 @@
                         </div>
 
                         <div class="pt-8">
-                            <a href="{{ route('register') }}" class="w-full inline-flex items-center justify-center py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition shadow-lg shadow-emerald-500/20">
+                            <a href="{{ route('register', ['role' => 'owner']) }}" class="w-full inline-flex items-center justify-center py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition shadow-lg shadow-emerald-500/20">
                                 Register Your Turf
                             </a>
                         </div>
@@ -552,7 +552,7 @@
                     Join sports centers using TurfBooking to automate schedules, secure deposit bookings, and track cleared revenue payout sheets in real-time.
                 </p>
                 <div class="flex items-center justify-center gap-4 pt-2">
-                    <a href="{{ route('register') }}" class="px-6 py-3.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider shadow-md">
+                    <a href="{{ route('register', ['role' => 'owner']) }}" class="px-6 py-3.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider shadow-md">
                         Register Your Turf
                     </a>
                     <a href="{{ url('/pricing') }}" class="px-6 py-3.5 bg-slate-100 text-slate-800 border border-slate-200 hover:bg-slate-200 rounded-xl text-xs uppercase tracking-wider">

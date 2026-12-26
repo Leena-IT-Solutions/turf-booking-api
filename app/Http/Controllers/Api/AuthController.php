@@ -4,7 +4,9 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\DeviceToken;
+use App\Models\Role;
 use App\Models\User;
+use App\Services\CrmLeadSyncService;
 use App\Services\WhatsAppService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -24,11 +26,14 @@ class AuthController extends Controller
             'password' => 'required|string',
         ]);
 
-        $login = $request->input('login');
-        // If login input contains @, assume email, otherwise assume mobile
-        $field = filter_var($login, FILTER_VALIDATE_EMAIL) ? 'email' : 'mobile';
+        $login = trim((string) $request->input('login'));
+        $isEmail = (bool) filter_var($login, FILTER_VALIDATE_EMAIL);
 
-        $user = User::where($field, $login)->first();
+        if ($isEmail) {
+            $user = User::where('email', $login)->first();
+        } else {
+            $user = $this->findUserByMobile($login);
+        }
 
         if (! $user || ! Hash::check($request->password, $user->password)) {
             return response()->json([
@@ -41,16 +46,81 @@ class AuthController extends Controller
         return response()->json([
             'access_token' => $token,
             'token_type' => 'Bearer',
-            'user' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'email' => $user->email,
-                'mobile' => $user->mobile,
-                'roles' => $user->roles()->pluck('name'),
-                'manageable_turf_ids' => $user->manageableTurfs()->pluck('turfs.id')->toArray(),
-                'trial_ends_at' => $user->trial_ends_at?->toIso8601String(),
-                'on_trial' => $user->onTrial(),
-            ],
+            'user' => $this->formatAuthenticatedUser($user),
+        ]);
+    }
+
+    /**
+     * Passwordless login via 6-digit WhatsApp OTP (ideal for Turf Owners opening the app after web signup).
+     */
+    public function loginWithWhatsAppOtp(Request $request)
+    {
+        $request->validate([
+            'mobile' => 'required|string|min:10|max:15',
+            'otp' => 'required|string|min:6|max:6',
+        ]);
+
+        $cleanMobile = preg_replace('/[^0-9]/', '', (string) $request->mobile);
+        if (strlen($cleanMobile) === 10) {
+            $cleanMobile = '91'.$cleanMobile;
+        }
+
+        $reset = \DB::table('password_reset_tokens')->where('email', 'whatsapp_'.$cleanMobile)->first();
+        if (! $reset || ! Hash::check($request->otp, $reset->token)) {
+            return response()->json(['message' => 'Invalid OTP code.'], 422);
+        }
+
+        if (Carbon::parse($reset->created_at)->addMinutes(15)->isPast()) {
+            return response()->json(['message' => 'OTP has expired. Please request a new OTP.'], 422);
+        }
+
+        $user = $this->findUserByMobile((string) $request->mobile);
+        if (! $user) {
+            return response()->json(['message' => 'No account found with this mobile number. Please register first.'], 404);
+        }
+
+        \DB::table('password_reset_tokens')->where('email', 'whatsapp_'.$cleanMobile)->delete();
+
+        $token = $user->createToken('auth_token')->plainTextToken;
+
+        return response()->json([
+            'access_token' => $token,
+            'token_type' => 'Bearer',
+            'user' => $this->formatAuthenticatedUser($user),
+        ]);
+    }
+
+    /**
+     * Exchange a short-lived one-time handover code (generated after Web Partner Registration)
+     * for a Sanctum mobile app token so the newly downloaded app auto-logs the Turf Owner in!
+     */
+    public function exchangeHandover(Request $request)
+    {
+        $request->validate([
+            'code' => 'required|string|min:12|max:64',
+        ]);
+
+        $code = trim((string) $request->input('code'));
+        $userId = Cache::pull('app_handover_'.$code);
+
+        if (! $userId) {
+            return response()->json([
+                'message' => 'Handover link has expired or was already used. Please log in with WhatsApp OTP.',
+            ], 422);
+        }
+
+        $user = User::find($userId);
+        if (! $user) {
+            return response()->json(['message' => 'Account not found.'], 404);
+        }
+
+        $token = $user->createToken('auth_token')->plainTextToken;
+
+        return response()->json([
+            'access_token' => $token,
+            'token_type' => 'Bearer',
+            'open_onboarding' => true,
+            'user' => $this->formatAuthenticatedUser($user),
         ]);
     }
 
@@ -72,19 +142,11 @@ class AuthController extends Controller
     public function me(Request $request)
     {
         $user = $request->user();
-        $user->load('roles');
 
-        return response()->json([
-            'id' => $user->id,
-            'name' => $user->name,
-            'email' => $user->email,
-            'mobile' => $user->mobile,
-            'roles' => $user->roles()->pluck('name')->toArray(),
-            'manageable_turf_ids' => $user->manageableTurfs()->pluck('turfs.id')->toArray(),
-            'trial_ends_at' => $user->trial_ends_at?->toIso8601String(),
-            'on_trial' => $user->onTrial(),
-            'promo_notifications_enabled' => (bool) ($user->promo_notifications_enabled ?? true),
-        ]);
+        return response()->json(array_merge(
+            $this->formatAuthenticatedUser($user),
+            ['promo_notifications_enabled' => (bool) ($user->promo_notifications_enabled ?? true)]
+        ));
     }
 
     /**
@@ -155,6 +217,8 @@ class AuthController extends Controller
                 'is_quick_created' => false,
             ]);
 
+            $this->assignRegistrationRoles($existingUser, (string) $request->input('account_type', 'customer'));
+
             Cache::forget('whatsapp_verified_'.$cleanMobile);
             Cache::forget('whatsapp_verified_'.$mobile);
             \DB::table('password_reset_tokens')->where('email', 'whatsapp_'.$cleanMobile)->delete();
@@ -164,17 +228,17 @@ class AuthController extends Controller
             return response()->json([
                 'access_token' => $token,
                 'token_type' => 'Bearer',
-                'user' => [
-                    'id' => $existingUser->id,
-                    'name' => $existingUser->name,
-                    'email' => $existingUser->email,
-                    'mobile' => $existingUser->mobile,
-                    'roles' => $existingUser->roles()->pluck('name'),
-                    'manageable_turf_ids' => $existingUser->manageableTurfs()->pluck('turfs.id')->toArray(),
-                    'trial_ends_at' => $existingUser->trial_ends_at?->toIso8601String(),
-                    'on_trial' => $existingUser->onTrial(),
-                ],
+                'user' => $this->formatAuthenticatedUser($existingUser),
             ], 201);
+        }
+
+        $tenDigitMobile = WhatsAppService::normalizeTenDigit((string) $mobile);
+        if (! $request->filled('email') && in_array($request->input('account_type'), ['owner', 'turf_owner', 'partner'], true) && strlen($tenDigitMobile) === 10) {
+            $autoEmail = "{$tenDigitMobile}@owner.turf.infoleena.com";
+            if (User::where('email', $autoEmail)->exists()) {
+                $autoEmail = "{$tenDigitMobile}.".Str::lower(Str::random(4)).'@owner.turf.infoleena.com';
+            }
+            $request->merge(['email' => $autoEmail]);
         }
 
         $request->validate([
@@ -182,6 +246,7 @@ class AuthController extends Controller
             'email' => 'required|string|email|max:255|unique:users',
             'mobile' => 'required|string|max:15|unique:users',
             'password' => 'required|string|min:6|confirmed',
+            'account_type' => 'nullable|string|in:customer,player,owner,turf_owner,partner',
         ]);
 
         $user = User::create([
@@ -191,7 +256,7 @@ class AuthController extends Controller
             'password' => Hash::make($request->password),
         ]);
 
-        $user->assignRole('customer');
+        $this->assignRegistrationRoles($user, (string) $request->input('account_type', 'customer'));
 
         Cache::forget('whatsapp_verified_'.$cleanMobile);
         Cache::forget('whatsapp_verified_'.$mobile);
@@ -202,16 +267,7 @@ class AuthController extends Controller
         return response()->json([
             'access_token' => $token,
             'token_type' => 'Bearer',
-            'user' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'email' => $user->email,
-                'mobile' => $user->mobile,
-                'roles' => $user->roles()->pluck('name'),
-                'manageable_turf_ids' => $user->manageableTurfs()->pluck('turfs.id')->toArray(),
-                'trial_ends_at' => $user->trial_ends_at?->toIso8601String(),
-                'on_trial' => $user->onTrial(),
-            ],
+            'user' => $this->formatAuthenticatedUser($user),
         ], 201);
     }
 
@@ -222,25 +278,26 @@ class AuthController extends Controller
     {
         $request->validate([
             'mobile' => 'required|string|min:10|max:15',
-            'purpose' => 'required|string|in:registration,forgot_password',
+            'purpose' => 'required|string|in:registration,forgot_password,login',
         ]);
 
-        $mobile = preg_replace('/[^0-9]/', '', $request->mobile);
+        $mobile = preg_replace('/[^0-9]/', '', (string) $request->mobile);
         if (strlen($mobile) === 10) {
             $mobile = '91'.$mobile;
         }
 
         if ($request->purpose === 'registration') {
-            if (User::where('mobile', $request->mobile)->orWhere('mobile', $mobile)->where('is_quick_created', false)->exists()) {
+            $existing = $this->findUserByMobile((string) $request->mobile);
+            if ($existing && ! $existing->is_quick_created) {
                 return response()->json([
-                    'message' => 'This mobile number is already registered.',
+                    'message' => 'This mobile number is already registered. Please log in instead.',
                 ], 422);
             }
-        } elseif ($request->purpose === 'forgot_password') {
-            $user = User::where('mobile', $request->mobile)->orWhere('mobile', $mobile)->orWhere('mobile', substr($mobile, 2))->first();
+        } elseif (in_array($request->purpose, ['forgot_password', 'login'], true)) {
+            $user = $this->findUserByMobile((string) $request->mobile);
             if (! $user) {
                 return response()->json([
-                    'message' => 'No user found with this mobile number.',
+                    'message' => 'No account found with this mobile number. Please register first.',
                 ], 404);
             }
         }
@@ -669,5 +726,57 @@ class AuthController extends Controller
             'message' => 'Notification preferences updated.',
             'promo_notifications_enabled' => (bool) $user->promo_notifications_enabled,
         ]);
+    }
+
+    protected function findUserByMobile(string $rawMobile): ?User
+    {
+        $clean10 = WhatsAppService::normalizeTenDigit($rawMobile);
+        if (strlen($clean10) < 10) {
+            return User::where('mobile', $rawMobile)->first();
+        }
+
+        $tail = substr($clean10, -5);
+
+        return User::where(function ($q) use ($rawMobile, $clean10, $tail) {
+            $q->whereIn('mobile', [$rawMobile, $clean10, '0'.$clean10, '91'.$clean10, '+91'.$clean10])
+                ->orWhere('mobile', 'like', '%'.$tail);
+        })
+            ->get()
+            ->first(fn (User $u) => WhatsAppService::normalizeTenDigit((string) $u->mobile) === $clean10);
+    }
+
+    protected function assignRegistrationRoles(User $user, string $accountType = 'customer'): void
+    {
+        $customerRole = Role::firstOrCreate(['name' => 'customer'], ['display_name' => 'Customer']);
+        $roleIds = [$customerRole->id];
+
+        if (in_array(strtolower(trim($accountType)), ['owner', 'turf_owner', 'partner', 'turf-admin'], true)) {
+            $turfAdminRole = Role::firstOrCreate(['name' => 'turf-admin'], ['display_name' => 'Turf Admin']);
+            $managerRole = Role::firstOrCreate(['name' => 'manager'], ['display_name' => 'Manager']);
+            $roleIds[] = $turfAdminRole->id;
+            $roleIds[] = $managerRole->id;
+            $user->roles()->syncWithoutDetaching($roleIds);
+            $user->startTurfOwnerTrial();
+            CrmLeadSyncService::syncTurfOwner($user, null, 'Registered as Turf Partner via Mobile App');
+        } else {
+            $user->roles()->syncWithoutDetaching($roleIds);
+        }
+    }
+
+    protected function formatAuthenticatedUser(User $user): array
+    {
+        $user->loadMissing('roles');
+
+        return [
+            'id' => $user->id,
+            'name' => $user->name,
+            'email' => $user->email,
+            'mobile' => $user->mobile,
+            'roles' => $user->roles->pluck('name')->values()->all(),
+            'manageable_turf_ids' => $user->manageableTurfs()->pluck('turfs.id')->toArray(),
+            'trial_ends_at' => $user->trial_ends_at?->toIso8601String(),
+            'on_trial' => $user->onTrial(),
+            'partner_summary' => PartnerTurfOnboardingController::buildPartnerSummary($user),
+        ];
     }
 }

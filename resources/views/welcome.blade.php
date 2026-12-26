@@ -23,7 +23,7 @@
                 An all-in-one management dashboard for turf owners synced in real-time with a live booking app for sports players.
             </p>
             <div class="flex flex-col sm:flex-row gap-4 justify-center items-center pt-4">
-                <a href="{{ route('register') }}" class="px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-955 font-black rounded-xl text-xs sm:text-sm transition-all duration-300 shadow-lg shadow-emerald-500/25 hover:shadow-emerald-500/35 hover:-translate-y-0.5 uppercase tracking-wider">
+                <a href="{{ route('register', ['role' => 'owner']) }}" class="px-8 py-4 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-slate-955 font-black rounded-xl text-xs sm:text-sm transition-all duration-300 shadow-lg shadow-emerald-500/25 hover:shadow-emerald-500/35 hover:-translate-y-0.5 uppercase tracking-wider">
                     List Your Turf
                 </a>
                 <a href="{{ url('/download') }}" class="px-8 py-4 bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-bold rounded-xl text-xs sm:text-sm transition-all duration-300 hover:-translate-y-0.5 uppercase tracking-wider">
@@ -52,7 +52,7 @@
                                 <span class="block text-[10px] text-slate-500 font-medium leading-tight max-w-[200px] sm:max-w-xs">Manage bookings, slots, pricing, staff, earnings and more.</span>
                             </div>
                         </div>
-                        <a href="{{ route('register') }}" class="inline-flex items-center justify-center px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] uppercase tracking-wider rounded-xl transition duration-150 shadow-md text-center whitespace-nowrap">
+                        <a href="{{ route('register', ['role' => 'owner']) }}" class="inline-flex items-center justify-center px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] uppercase tracking-wider rounded-xl transition duration-150 shadow-md text-center whitespace-nowrap">
                             List Your Turf
                         </a>
                     </div>
